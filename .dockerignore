@@ -1,0 +1,11 @@
+.git
+.env*
+.venv
+.npm-cache
+**/__pycache__
+**/.pytest_cache
+dashboard/node_modules
+dashboard/build
+chroma_data
+htmlcov
+.coverage
