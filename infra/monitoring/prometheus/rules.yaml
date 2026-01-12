@@ -1,0 +1,10 @@
+groups:
+  - name: asoc
+    rules:
+      - alert: ASOCAPIMetricsUnavailable
+        expr: up{job="asoc-api"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: ASOC API metrics are unavailable
