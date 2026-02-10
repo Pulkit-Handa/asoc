@@ -12,6 +12,9 @@
     "build": "react-scripts build",
     "test": "react-scripts test"
   },
+  "devDependencies": {
+    "typescript": "4.9.5"
+  },
   "proxy": "http://localhost:8080",
   "browserslist": {
     "production": [">0.2%", "not dead"],
