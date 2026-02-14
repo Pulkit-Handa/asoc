@@ -16,13 +16,13 @@ import signal
 import time
 from datetime import datetime, timezone
 
-from confluent_kafka import Consumer, KafkaException
+from confluent_kafka import Consumer, KafkaException, TopicPartition
 
 from agents.orchestrator.graph import soc_app
 from agents.orchestrator.state import SOCState
 from agents.shared.telemetry import set_alert_id, setup_logging
 from config.settings import cfg
-from data.kafka.dlq import build_retry_state, send_to_dlq, should_retry
+from data.kafka.dlq import send_to_dlq
 from data.normalizers.cef_normalizer import normalize_cef
 from data.normalizers.syslog_normalizer import normalize_syslog
 from data.normalizers.windows_event import normalize_windows_event
@@ -47,7 +47,7 @@ def _build_consumer() -> Consumer:
     })
 
 
-def _normalize(raw: dict) -> SOCState:
+def _normalize(raw: dict, alert_id: str) -> SOCState:
     fmt    = raw.get("format", "raw").lower()
     parsed = {}
 
@@ -57,8 +57,6 @@ def _normalize(raw: dict) -> SOCState:
         parsed = normalize_syslog(raw.get("log", ""))
     elif fmt in ("windows", "winevt"):
         parsed = normalize_windows_event(raw.get("log", ""))
-
-    alert_id = raw.get("alert_id") or f"alert_{raw.get('id', 'k')}_{int(time.time() * 1000)}"
 
     return {
         "alert_id":     alert_id,
@@ -83,29 +81,27 @@ async def _process_with_retry(
     topic: str,
     partition: int,
     offset: int,
-) -> bool:
+) -> None:
     """
-    Process a single alert. Returns True on success, False after all retries.
-    On permanent failure, sends to DLQ.
+    Process an alert or record the failure in the DLQ before returning.
     """
     max_attempts = cfg.kafka_max_retries
     base_delay   = 1.0
+    alert_id = raw.get("alert_id") or f"kafka_{topic}_{partition}_{offset}"
+    set_alert_id(alert_id)
 
     for attempt in range(1, max_attempts + 1):
         try:
-            state    = _normalize(raw)
-            alert_id = state["alert_id"]
-            set_alert_id(alert_id)
+            state = _normalize(raw, alert_id)
 
             if attempt > 1:
-                state = build_retry_state(state, attempt)
                 logger.info("RETRY %d/%d: alert=%s", attempt, max_attempts, alert_id)
 
             config = {"configurable": {"thread_id": alert_id}}
             
             from api.routers.stream import publish_event, publish_done
             
-            t0 = time.time()
+            t0 = time.monotonic()
             async for chunk in soc_app.astream(state, config=config):
                 for node_name, node_state in chunk.items():
                     event = {
@@ -128,7 +124,7 @@ async def _process_with_retry(
                     await publish_event(alert_id, event)
             
             # Record final processing time in PostgreSQL if needed (using node's persisted state)
-            elapsed_ms = int((time.time() - t0) * 1000)
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
             from data.postgres.session import get_session
             from data.postgres.models import Incident
             from sqlalchemy import update
@@ -146,7 +142,7 @@ async def _process_with_retry(
                 "PROCESSED: alert=%s attempt=%d topic=%s offset=%d",
                 alert_id, attempt, topic, offset,
             )
-            return True
+            return
 
         except Exception as exc:
             logger.warning(
@@ -156,19 +152,64 @@ async def _process_with_retry(
             )
             if attempt < max_attempts:
                 await asyncio.sleep(base_delay * (2 ** (attempt - 1)))
+            else:
+                await asyncio.to_thread(
+                    send_to_dlq,
+                    json.dumps(raw),
+                    exc,
+                    attempt,
+                    topic,
+                    partition,
+                    offset,
+                    alert_id,
+                    raw,
+                )
 
-    # All retries exhausted → DLQ
-    send_to_dlq(
-        raw_message=json.dumps(raw),
-        error=Exception(f"All {max_attempts} attempts failed"),
-        attempt=max_attempts,
-        topic=topic,
-        partition=partition,
-        offset=offset,
-        alert_id=raw.get("alert_id", "unknown"),
-        payload=raw,
+
+async def _handle_message(msg) -> None:
+    value = msg.value()
+    try:
+        raw = json.loads(value)
+        if not isinstance(raw, dict):
+            raise ValueError("Expected a JSON object")
+        if not isinstance(raw.get("log"), str) or not raw["log"].strip():
+            raise ValueError("Expected a nonempty log string")
+    except (ValueError, TypeError) as exc:
+        await asyncio.to_thread(
+            send_to_dlq,
+            (value or b"").decode("utf-8", errors="replace"),
+            exc,
+            1,
+            msg.topic(),
+            msg.partition(),
+            msg.offset(),
+            f"kafka_{msg.topic()}_{msg.partition()}_{msg.offset()}",
+        )
+        return
+
+    await _process_with_retry(raw, msg.topic(), msg.partition(), msg.offset())
+
+
+async def _process_batch(consumer, messages) -> None:
+    # Offset commits are cumulative per partition. Wait for every message
+    # in the batch before acknowledging the last processed offset.
+    results = await asyncio.gather(
+        *(_handle_message(message) for message in messages), return_exceptions=True
     )
-    return False
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+
+    offsets = {}
+    for message in messages:
+        key = (message.topic(), message.partition())
+        offsets[key] = TopicPartition(*key, message.offset() + 1)
+    committed = await asyncio.to_thread(
+        consumer.commit, offsets=list(offsets.values()), asynchronous=False
+    )
+    for partition in committed:
+        if partition.error:
+            raise KafkaException(partition.error)
 
 
 async def run_consumer():
@@ -182,10 +223,9 @@ async def run_consumer():
     )
 
     shutdown = asyncio.Event()
-    tasks:   set[asyncio.Task] = set()
 
     def _handle_signal(*_):
-        logger.info("Shutdown signal received — draining %d in-flight tasks", len(tasks))
+        logger.info("Shutdown signal received — finishing the current batch")
         shutdown.set()
 
     signal.signal(signal.SIGTERM, _handle_signal)
@@ -193,52 +233,16 @@ async def run_consumer():
 
     try:
         while not shutdown.is_set():
-            # Yield control to the event loop so background tasks can process!
-            # Using to_thread prevents the 1-second poll timeout from freezing the event loop
-            msg = await asyncio.to_thread(consumer.poll, POLL_TIMEOUT_S)
-
-            if msg is None:
-                continue
-            if msg.error():
-                raise KafkaException(msg.error())
-
-            try:
-                raw = json.loads(msg.value().decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                logger.error(
-                    "MALFORMED MESSAGE: offset=%d error=%s — sending to DLQ",
-                    msg.offset(), exc,
-                )
-                send_to_dlq(
-                    raw_message=msg.value().decode("utf-8", errors="replace"),
-                    error=exc,
-                    attempt=1,
-                    topic=msg.topic(),
-                    partition=msg.partition(),
-                    offset=msg.offset(),
-                )
-                consumer.commit(message=msg, asynchronous=True)
-                continue
-
-            task = asyncio.create_task(
-                _process_with_retry(raw, msg.topic(), msg.partition(), msg.offset())
+            messages = await asyncio.to_thread(
+                consumer.consume, cfg.kafka_batch_size, POLL_TIMEOUT_S
             )
-            tasks.add(task)
-
-            # Commit after dispatch (at-least-once: task may still be running,
-            # but we won't re-poll until batch_size is reached, reducing duplicates)
-            task.add_done_callback(lambda t: tasks.discard(t))
-            consumer.commit(message=msg, asynchronous=True)
-
-            # Throttle: process BATCH_SIZE before polling more
-            if len(tasks) >= cfg.kafka_batch_size:
-                await asyncio.gather(*list(tasks), return_exceptions=True)
-                tasks.clear()
+            for message in messages:
+                if message.error():
+                    raise KafkaException(message.error())
+            if messages:
+                await _process_batch(consumer, messages)
 
     finally:
-        if tasks:
-            logger.info("Draining %d remaining tasks...", len(tasks))
-            await asyncio.gather(*list(tasks), return_exceptions=True)
         consumer.close()
         logger.info("Consumer shut down cleanly")
 

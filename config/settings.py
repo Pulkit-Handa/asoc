@@ -111,9 +111,9 @@ class Settings(BaseSettings):
     # ── Kafka ─────────────────────────────────────────────────────────────────
     kafka_bootstrap: str     = Field("localhost:9092")
     kafka_consumer_group: str = Field("asoc-triage-worker")
-    kafka_batch_size: int    = Field(50)
+    kafka_batch_size: int    = Field(50, ge=1, le=500)
     kafka_dlq_topic: str     = Field("security.dlq", description="Dead letter queue for failed alerts")
-    kafka_max_retries: int   = Field(3, description="Retries before sending to DLQ")
+    kafka_max_retries: int   = Field(3, ge=1, le=8, description="Attempts before sending to DLQ")
 
     # ── API Security ──────────────────────────────────────────────────────────
     jwt_secret: SecretStr = Field("CHANGE_ME_IN_PRODUCTION")

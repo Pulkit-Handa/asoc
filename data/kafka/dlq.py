@@ -17,7 +17,6 @@ DLQ topics:
 """
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -85,28 +84,13 @@ def send_to_dlq(
         extra={"event_type": "dlq_send"},
     )
 
-    # Publish to DLQ Kafka topic
-    _publish_to_kafka_dlq(record)
+    from data.kafka.producer import _publish
+
+    # The consumer can acknowledge the source message once Kafka confirms this write.
+    _publish(cfg.kafka_dlq_topic, asdict(record), key=record.alert_id)
 
     # Write to PostgreSQL for operator visibility
     _write_dlq_postgres(record)
-
-
-def _publish_to_kafka_dlq(record: DLQRecord) -> None:
-    """Publish DLQ record to Kafka. Fire-and-forget with best-effort."""
-    try:
-        from data.kafka.producer import _publish
-        _publish(
-            topic=cfg.kafka_dlq_topic,
-            payload=asdict(record),
-            key=record.alert_id,
-        )
-    except Exception as exc:
-        # DLQ write failing must still be logged — don't raise
-        logger.critical(
-            "DLQ KAFKA WRITE FAILED: alert=%s error=%s — alert is LOST",
-            record.alert_id, exc,
-        )
 
 
 def _write_dlq_postgres(record: DLQRecord) -> None:
