@@ -2,16 +2,14 @@
 Shared orchestrator nodes: decision logic and human escalation handler.
 """
 import logging
-from datetime import datetime, timezone
+from sqlalchemy.dialects.postgresql import insert
 
 from agents.orchestrator.state import SOCState
 from data.postgres.models import Incident, IncidentStatus
 from data.postgres.session import get_session
+from config.settings import cfg
 
 logger = logging.getLogger(__name__)
-
-EXPOSURE_ESCALATE_THRESHOLD = 0.40
-
 
 def decision_node(state: SOCState) -> SOCState:
     """
@@ -31,9 +29,9 @@ def decision_node(state: SOCState) -> SOCState:
 
     reason = None
 
-    if exposure > EXPOSURE_ESCALATE_THRESHOLD:
+    if exposure > cfg.escalate_exposure_threshold:
         decision = "ESCALATE"
-        reason = f"Blast radius exposure_score={exposure:.3f} exceeds threshold {EXPOSURE_ESCALATE_THRESHOLD}"
+        reason = f"Blast radius exposure_score={exposure:.3f} exceeds threshold {cfg.escalate_exposure_threshold}"
     elif lateral:
         decision = "ESCALATE"
         reason = "Lateral movement detected across network communities"
@@ -51,9 +49,9 @@ def decision_node(state: SOCState) -> SOCState:
     )
 
     # Persist incident record
-    _persist_incident(state, decision)
-
-    return {**state, "decision": decision, "escalation_reason": reason}
+    result = {**state, "decision": decision, "escalation_reason": reason}
+    _persist_incident(result)
+    return result
 
 
 def human_escalation_node(state: SOCState) -> SOCState:
@@ -73,34 +71,38 @@ def human_escalation_node(state: SOCState) -> SOCState:
         f"Risk Gate threshold"
     )
 
-    _persist_incident(state, "ESCALATE")
-
-    return {
+    result = {
         **state,
         "decision": "ESCALATE",
         "escalation_reason": reason,
     }
+    _persist_incident(result)
+    return result
 
 
-def _persist_incident(state: SOCState, decision: str) -> None:
-    """Write incident record to PostgreSQL."""
-    try:
-        with get_session() as session:
-            incident = Incident(
-                alert_id=state["alert_id"],
-                threat_category=state.get("threat_category", "UNKNOWN"),
-                severity_score=state.get("severity_score", 0.0),
-                confidence_score=state.get("confidence_score", 0.0),
-                blast_radius=state.get("blast_radius", 0),
-                exposure_score=state.get("exposure_score", 0.0),
-                decision=decision,
-                mitre_techniques=",".join(state.get("mitre_techniques", [])),
-                status=IncidentStatus.ESCALATED
-                    if decision == "ESCALATE"
-                    else IncidentStatus.OPEN,
-                created_at=datetime.now(timezone.utc),
-            )
-            session.add(incident)
-            session.commit()
-    except Exception as exc:
-        logger.error("Failed to persist incident %s: %s", state["alert_id"], exc)
+def _persist_incident(state: SOCState) -> None:
+    """Persist the first decision, or replace a failure stub when retried."""
+    decision = state["decision"]
+    values = {
+        "threat_category": state.get("threat_category") or "UNKNOWN",
+        "severity_score": state.get("severity_score", 0.0),
+        "confidence_score": state.get("confidence_score", 0.0),
+        "blast_radius": state.get("blast_radius", 0),
+        "exposure_score": state.get("exposure_score", 0.0),
+        "decision": decision,
+        "mitre_techniques": ",".join(state.get("mitre_techniques", [])),
+        "status": {
+            "ESCALATE": IncidentStatus.ESCALATED,
+            "AUTO_CLOSE": IncidentStatus.RESOLVED,
+        }.get(decision, IncidentStatus.OPEN),
+        "escalation_reason": state.get("escalation_reason"),
+        "src_ip": state.get("src_ip"),
+        "host_id": state.get("host_id"),
+    }
+    statement = insert(Incident).values(alert_id=state["alert_id"], **values)
+    with get_session() as session:
+        session.execute(statement.on_conflict_do_update(
+            index_elements=[Incident.alert_id],
+            set_=values,
+            where=Incident.threat_category.in_(("PROCESSING_FAILED", "REPLAYING")),
+        ))

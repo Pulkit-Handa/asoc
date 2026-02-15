@@ -16,12 +16,9 @@ from agents.forensics.agent import forensics_node
 from agents.blast_radius.agent import blast_radius_node
 from agents.critic.agent import critic_node
 from agents.orchestrator.nodes import decision_node, human_escalation_node
+from config.settings import cfg
 
 logger = logging.getLogger(__name__)
-
-CONFIDENCE_THRESHOLD = 0.70   # Calibrated quarterly on holdout set
-EXPOSURE_THRESHOLD = 0.40     # Hard override: forces ESCALATE
-
 
 def risk_gate(state: SOCState) -> str:
     """
@@ -30,10 +27,10 @@ def risk_gate(state: SOCState) -> str:
     if pre-triage blast radius is critically high.
     """
     conf = state.get("confidence_score", 0.0)
-    if conf < CONFIDENCE_THRESHOLD:
+    if conf < cfg.risk_gate_threshold:
         logger.info(
             "RISK GATE: alert=%s conf=%.3f < %.2f → ESCALATE",
-            state["alert_id"], conf, CONFIDENCE_THRESHOLD,
+            state["alert_id"], conf, cfg.risk_gate_threshold,
         )
         return "escalate"
     return "forensics"
