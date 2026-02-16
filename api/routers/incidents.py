@@ -15,7 +15,8 @@ from pydantic import BaseModel
 from sqlalchemy import select, desc
 from sqlalchemy.orm import Session
 
-from data.postgres.models import Incident, AnalystFeedback, IncidentStatus
+from api.routers.auth import require_role
+from data.postgres.models import Decision, Incident, AnalystFeedback, IncidentStatus, UserRole
 from data.postgres.session import get_db
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,7 @@ router = APIRouter()
 
 class OutcomeSubmission(BaseModel):
     confirmed_outcome: Literal["TRUE_POSITIVE", "FALSE_POSITIVE", "FALSE_NEGATIVE"]
-    override_decision: Optional[str] = None
+    override_decision: Optional[Decision] = None
     annotation:        Optional[str] = None
     analyst_id:        str = "analyst"
 
@@ -55,8 +56,8 @@ class IncidentOut(BaseModel):
 def list_incidents(
     status:   Optional[str] = Query(None, description="Filter by status: OPEN, ESCALATED, RESOLVED"),
     decision: Optional[str] = Query(None, description="Filter by decision: ESCALATE, MONITOR, AUTO_CLOSE"),
-    limit:    int            = Query(50, le=500),
-    offset:   int            = Query(0),
+    limit:    int            = Query(50, ge=1, le=500),
+    offset:   int            = Query(0, ge=0),
     db:       Session        = Depends(get_db),
 ):
     """List incidents, newest first. Use status= and decision= to filter."""
@@ -84,11 +85,12 @@ def get_incident(alert_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{alert_id}/outcome", status_code=200)
-async def submit_outcome(
+def submit_outcome(
     alert_id:  str,
     payload:   OutcomeSubmission,
     background: BackgroundTasks,
     db:        Session = Depends(get_db),
+    analyst: dict = Depends(require_role(UserRole.ANALYST, UserRole.SOC_MANAGER, UserRole.ADMIN)),
 ):
     """
     Analyst submits the confirmed outcome for an incident.
@@ -108,8 +110,10 @@ async def submit_outcome(
     if not row:
         raise HTTPException(status_code=404, detail=f"Incident {alert_id} not found")
 
+    original_decision = row.decision
     row.confirmed_outcome = payload.confirmed_outcome
     row.status            = IncidentStatus.RESOLVED
+    row.resolved_at       = datetime.now(timezone.utc)
 
     if payload.override_decision:
         row.decision = payload.override_decision
@@ -117,7 +121,7 @@ async def submit_outcome(
     # Store analyst feedback record
     feedback = AnalystFeedback(
         alert_id=alert_id,
-        analyst_id=payload.analyst_id,
+        analyst_id=analyst["username"],
         confirmed_outcome=payload.confirmed_outcome,
         override_decision=payload.override_decision,
         annotation=payload.annotation,
@@ -128,17 +132,15 @@ async def submit_outcome(
 
     logger.info(
         "OUTCOME SUBMITTED: alert=%s outcome=%s analyst=%s",
-        alert_id, payload.confirmed_outcome, payload.analyst_id,
+        alert_id, payload.confirmed_outcome, analyst["username"],
     )
 
     # Trigger Critic Agent asynchronously if system was wrong
     if payload.confirmed_outcome in ("FALSE_POSITIVE", "FALSE_NEGATIVE"):
-        import asyncio
-        
         minimal_state = {
             "alert_id":        row.alert_id,
             "threat_category": row.threat_category,
-            "decision":        row.decision,
+            "decision":        original_decision,
             "confidence_score": row.confidence_score,
             "severity_score":  row.severity_score,
             "blast_radius":    row.blast_radius,
