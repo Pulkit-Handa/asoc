@@ -7,6 +7,8 @@
 PYTHON     = poetry run python
 PYTEST     = poetry run pytest
 API_URL   ?= http://localhost:8080
+ADMIN_TOKEN ?=
+ADMIN_AUTH = $(if $(ADMIN_TOKEN),-H "Authorization: Bearer $(ADMIN_TOKEN)")
 
 help:
 	@echo ""
@@ -86,19 +88,16 @@ typecheck: ## mypy type checking
 	poetry run mypy agents/ api/ data/ config/ --ignore-missing-imports
 
 topology-sync: ## Trigger immediate topology sync via admin API
-	curl -s -X POST $(API_URL)/admin/topology/sync \
-	  -H "Authorization: ApiKey dev-simulation-key" | python3 -m json.tool
+	curl -fsS -X POST $(ADMIN_AUTH) $(API_URL)/admin/topology/sync
 
 dlq-list: ## List failed alerts
-	curl -s $(API_URL)/admin/dlq \
-	  -H "Authorization: ApiKey dev-simulation-key" | python3 -m json.tool
+	curl -fsS $(ADMIN_AUTH) $(API_URL)/admin/dlq
 
 logs: ## Tail API logs
-	docker-compose logs -f asoc-api 2>/dev/null || poetry run uvicorn api.main:app --reload
+	docker compose logs -f asoc-api
 
 circuit-breakers: ## Show circuit breaker states
-	curl -s $(API_URL)/admin/circuit-breakers \
-	  -H "Authorization: ApiKey dev-simulation-key" | python3 -m json.tool
+	curl -fsS $(ADMIN_AUTH) $(API_URL)/admin/circuit-breakers
 
 clean: ## Stop and remove development containers
 	docker compose down
