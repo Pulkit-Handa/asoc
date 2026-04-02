@@ -212,7 +212,7 @@ class SecBERTClassifier:
              "Benign", 0.99),
         ]
 
-        best_cat, best_score = "Discovery", 0.40
+        best_cat, best_score = "Benign", 0.40
         for keywords, category, base_score in rules:
             hits = sum(1 for kw in keywords if kw in text_lower)
             if hits > 0:
