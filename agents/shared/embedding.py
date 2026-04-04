@@ -38,8 +38,9 @@ re-seed using: python scripts/seed_topology.py
 Dimensions are set automatically from the chosen model.
 """
 import logging
-import os
-from functools import lru_cache
+import threading
+
+from config.settings import cfg
 
 logger = logging.getLogger(__name__)
 
@@ -55,13 +56,27 @@ SUPPORTED_MODELS = {
     "thenlper/gte-small":      {"dims": 384,  "notes": "Very fast, good for high throughput"},
 }
 
-DEFAULT_MODEL = "all-MiniLM-L6-v2"
+LOCAL_MODEL = "local-hashing"
+
+
+class LocalHashingEmbedding:
+    """Deterministic lexical vectors for offline operation."""
+
+    def __init__(self):
+        from sklearn.feature_extraction.text import HashingVectorizer
+
+        self.vectorizer = HashingVectorizer(
+            n_features=512, alternate_sign=False, ngram_range=(1, 2),
+        )
+
+    def __call__(self, input):
+        return self.vectorizer.transform(input).toarray()
 
 
 def get_model_name() -> str:
     """Read EMBEDDING_MODEL from env, fall back to default."""
-    model = os.getenv("EMBEDDING_MODEL", DEFAULT_MODEL).strip()
-    if model not in SUPPORTED_MODELS:
+    model = cfg.embedding_model.strip()
+    if model != LOCAL_MODEL and model not in SUPPORTED_MODELS:
         logger.warning(
             "EMBEDDING_MODEL=%r is not in the validated list. "
             "It will still work if it's a valid sentence-transformers model name, "
@@ -72,7 +87,6 @@ def get_model_name() -> str:
     return model
 
 
-import threading
 _embedding_lock = threading.Lock()
 _embedding_instance = None
 
@@ -96,9 +110,13 @@ def get_embedding_function():
         if _embedding_instance is not None:
             return _embedding_instance
             
+        model_name = get_model_name()
+        if model_name == LOCAL_MODEL:
+            _embedding_instance = LocalHashingEmbedding()
+            return _embedding_instance
+
         from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
 
-        model_name = get_model_name()
         info = SUPPORTED_MODELS.get(model_name, {})
 
         logger.info(
@@ -128,7 +146,7 @@ def _get_device() -> str:
 
     To force CPU even if GPU is available: set EMBEDDING_DEVICE=cpu in .env
     """
-    forced = os.getenv("EMBEDDING_DEVICE", "").strip().lower()
+    forced = cfg.embedding_device.strip().lower()
     if forced in ("cpu", "cuda", "mps"):
         return forced
 
