@@ -16,7 +16,7 @@ from agents.orchestrator.state import SOCState
 from agents.shared.llm_client import get_llm
 from agents.shared.resilience import retry, with_fallback
 from agents.shared.telemetry import set_alert_id
-from config.settings import cfg
+from config.settings import LLMProvider, cfg
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +84,22 @@ def critic_node(state: SOCState) -> dict:
         blast_radius=state.get("blast_radius", 0),
     )
 
-    post_mortem = _generate_lesson(prompt)
+    if cfg.llm_provider == LLMProvider.LOCAL:
+        category = state.get("threat_category", "UNKNOWN")
+        techniques = ", ".join(state.get("mitre_techniques", []))
+        signal = f" with technique evidence {techniques}" if techniques else ""
+        if confirmed_outcome == "FALSE_NEGATIVE":
+            post_mortem = (
+                f"Review {category} alerts{signal} before closing. "
+                "Correlate source, account, and host activity with recent events before deciding severity."
+            )
+        else:
+            post_mortem = (
+                f"Check whether {category} activity{signal} matches authorized work. "
+                "Confirm the source, account, and change window before escalating."
+            )
+    else:
+        post_mortem = _generate_lesson(prompt)
 
     if not post_mortem:
         logger.warning("Critic Agent generated empty lesson for alert=%s", alert_id)
