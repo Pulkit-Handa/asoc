@@ -32,6 +32,7 @@ class Environment(str, Enum):
 
 
 class LLMProvider(str, Enum):
+    LOCAL       = "local"
     ANTHROPIC   = "anthropic"
     OPENAI      = "openai"
     OLLAMA      = "ollama"
@@ -97,7 +98,7 @@ class Settings(BaseSettings):
     # ── ClickHouse ────────────────────────────────────────────────────────────
     clickhouse_host: str     = Field("localhost")
     clickhouse_port: int     = Field(9000)
-    clickhouse_db: str       = Field("asoc")
+    clickhouse_db: str       = Field("asoc", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     clickhouse_user: str     = Field("default")
     clickhouse_password: Optional[SecretStr] = Field(None)
     clickhouse_pool_size: int = Field(5)
@@ -121,6 +122,7 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int       = Field(480,   description="Access token lifetime")
     jwt_refresh_expire_days: int  = Field(30,    description="Refresh token lifetime")
     api_keys: str = Field("", description="Comma-separated static API keys for SIEM integrations")
+    asoc_admin_password_hash: Optional[SecretStr] = Field(None)
     cors_origins: str = Field("http://localhost:3000")
 
     # ── Rate Limiting ─────────────────────────────────────────────────────────
@@ -146,6 +148,7 @@ class Settings(BaseSettings):
     otel_endpoint: str    = Field("", description="OpenTelemetry collector endpoint (gRPC)")
     otel_service_name: str = Field("asoc")
     prometheus_pushgateway: str = Field("")
+    worker_metrics_port: int = Field(0, ge=0, le=65535)
     sentry_dsn: Optional[str]   = Field(None, description="Sentry DSN for error tracking")
 
     # ── Validators ────────────────────────────────────────────────────────────
@@ -166,8 +169,8 @@ class Settings(BaseSettings):
                 errors.append("ASOC_DEV_MODE must be false in production")
 
             jwt_secret = self.jwt_secret.get_secret_value()
-            if jwt_secret in ("CHANGE_ME_IN_PRODUCTION", "asoc-dev-secret-change-in-production"):
-                errors.append("JWT_SECRET must be changed in production")
+            if len(jwt_secret.encode()) < 32 or jwt_secret.startswith("CHANGE_ME"):
+                errors.append("JWT_SECRET must contain at least 32 bytes and be changed in production")
 
             if self.llm_provider == LLMProvider.ANTHROPIC and not self.anthropic_api_key:
                 errors.append("ANTHROPIC_API_KEY is required when LLM_PROVIDER=anthropic")
