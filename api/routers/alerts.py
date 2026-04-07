@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from agents.shared.telemetry import set_alert_id
-from api.routers.auth import get_current_user
+from api.routers.auth import get_current_user, require_role
+from data.postgres.models import UserRole
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -40,7 +41,7 @@ class AlertResponse(BaseModel):
 @router.post("", response_model=AlertResponse, status_code=202)
 def ingest_alert(
     payload: AlertIngest,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_role(UserRole.ANALYST, UserRole.SOC_MANAGER, UserRole.ADMIN)),
 ):
     alert_id = f"alert_{uuid4().hex[:12]}"
     set_alert_id(alert_id)
