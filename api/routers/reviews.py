@@ -17,7 +17,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -54,14 +54,14 @@ class ReviewOut(BaseModel):
 @router.get("", response_model=list[ReviewOut])
 def list_pending_reviews(
     status: str = "PENDING",
-    limit:  int = 50,
+    limit:  int = Query(50, ge=1, le=200),
     db:     Session = Depends(get_db),
     _user: dict = Depends(require_role(UserRole.SOC_MANAGER, UserRole.ADMIN)),
 ):
     """List lesson reviews. Defaults to PENDING — the queue that needs attention."""
     rows = db.execute(
         select(LessonReview)
-        .where(LessonReview.status == status.upper())
+        .where(LessonReview.status == _parse_review_status(status))
         .order_by(LessonReview.created_at.asc())
         .limit(limit)
     ).scalars().all()
@@ -80,8 +80,7 @@ def approve_review(
     The lesson is now live and will influence the next Triage Agent call.
     """
     row = _get_review_or_404(review_id, db)
-    _store_to_chromadb(row)
-    _store_to_postgres(row, db)
+    lesson_id = publish_review_lesson(row, db, user["username"])
 
     row.status      = LessonReviewStatus.APPROVED
     row.reviewer_id = user["username"]
@@ -93,7 +92,7 @@ def approve_review(
         "LESSON APPROVED: review_id=%d category=%s by=%s",
         review_id, row.category, user["username"],
     )
-    return {"status": "approved", "lesson_id": f"critic_{row.id}"}
+    return {"status": "approved", "lesson_id": lesson_id}
 
 
 @router.post("/{review_id}/reject", status_code=200)
@@ -122,9 +121,16 @@ def reject_review(
     return {"status": "rejected"}
 
 
+def _parse_review_status(value: str) -> LessonReviewStatus:
+    try:
+        return LessonReviewStatus(value.upper())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid review status") from None
+
+
 def _get_review_or_404(review_id: int, db: Session) -> LessonReview:
     row = db.execute(
-        select(LessonReview).where(LessonReview.id == review_id)
+        select(LessonReview).where(LessonReview.id == review_id).with_for_update()
     ).scalar_one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail=f"Review {review_id} not found")
@@ -136,13 +142,13 @@ def _get_review_or_404(review_id: int, db: Session) -> LessonReview:
     return row
 
 
-def _store_to_chromadb(row: LessonReview) -> None:
+def publish_review_lesson(row: LessonReview, db: Session, reviewer: str) -> str:
     from agents.shared.chroma_client import get_lessons_collection
-    from uuid import uuid4
+    from data.postgres.models import Lesson
 
     collection = get_lessons_collection()
-    lesson_id  = f"critic_{uuid4().hex[:12]}"
-    collection.add(
+    lesson_id = f"critic_review_{row.id}"
+    collection.upsert(
         documents=[row.lesson_text],
         metadatas=[{
             "category":   row.category,
@@ -152,18 +158,12 @@ def _store_to_chromadb(row: LessonReview) -> None:
         }],
         ids=[lesson_id],
     )
-
-
-def _store_to_postgres(row: LessonReview, db: Session) -> None:
-    from data.postgres.models import Lesson
-    from uuid import uuid4
-
-    lesson_id = f"critic_{uuid4().hex[:12]}"
     db.add(Lesson(
         lesson_id=lesson_id,
         alert_id=row.alert_id,
         category=row.category,
         lesson_text=row.lesson_text,
         source=row.source,
-        created_by="critic_agent",
+        created_by=reviewer,
     ))
+    return lesson_id
