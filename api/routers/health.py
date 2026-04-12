@@ -24,7 +24,7 @@ async def health():
 
 
 @router.get("/health/ready")
-async def readiness():
+def readiness():
     """
     Readiness probe — confirms all dependencies are reachable.
     Kubernetes stops sending traffic if this fails.
@@ -39,7 +39,8 @@ async def readiness():
             conn.execute(__import__("sqlalchemy").text("SELECT 1"))
         checks["postgres"] = "ok"
     except Exception as exc:
-        checks["postgres"] = f"error: {exc}"
+        logger.warning("PostgreSQL readiness check failed: %s", exc)
+        checks["postgres"] = "unavailable"
         all_ok = False
 
     # Check Redis
@@ -48,7 +49,8 @@ async def readiness():
         _get_redis().ping()
         checks["redis"] = "ok"
     except Exception as exc:
-        checks["redis"] = f"error: {exc}"
+        logger.warning("Redis readiness check failed: %s", exc)
+        checks["redis"] = "unavailable"
         all_ok = False
 
     # Check ChromaDB
@@ -57,7 +59,32 @@ async def readiness():
         get_chroma_client().heartbeat()
         checks["chromadb"] = "ok"
     except Exception as exc:
-        checks["chromadb"] = f"error: {exc}"
+        logger.warning("ChromaDB readiness check failed: %s", exc)
+        checks["chromadb"] = "unavailable"
+        all_ok = False
+
+    try:
+        from agents.forensics.clickhouse_client import get_client
+        with get_client() as clickhouse:
+            clickhouse.execute("SELECT 1 FROM events LIMIT 1")
+        checks["clickhouse"] = "ok"
+    except Exception as exc:
+        logger.warning("ClickHouse readiness check failed: %s", exc)
+        checks["clickhouse"] = "unavailable"
+        all_ok = False
+
+    try:
+        from confluent_kafka.admin import AdminClient
+        from config.settings import cfg
+        from data.kafka.producer import RAW_LOGS_TOPIC
+        metadata = AdminClient({"bootstrap.servers": cfg.kafka_bootstrap}).list_topics(timeout=3)
+        topic = metadata.topics.get(RAW_LOGS_TOPIC)
+        if topic is None or topic.error:
+            raise RuntimeError("Raw alerts topic unavailable")
+        checks["kafka"] = "ok"
+    except Exception as exc:
+        logger.warning("Kafka readiness check failed: %s", exc)
+        checks["kafka"] = "unavailable"
         all_ok = False
 
     status_code = 200 if all_ok else 503
