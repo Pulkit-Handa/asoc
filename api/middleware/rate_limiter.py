@@ -21,11 +21,14 @@ A rate limiter being down is better than blocking legitimate SOC alerts.
 import logging
 import time
 from typing import Callable
+from functools import lru_cache
+from uuid import uuid4
 
 import redis
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from config.settings import cfg
 
@@ -34,6 +37,7 @@ logger = logging.getLogger(__name__)
 _SKIP_PATHS = frozenset({"/health", "/health/ready", "/metrics"})
 
 
+@lru_cache(maxsize=1)
 def _get_redis() -> redis.Redis:
     return redis.Redis(
         host=cfg.redis_host,
@@ -59,8 +63,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         client_ip = request.client.host if request.client else "unknown"
 
         try:
-            allowed, current = self._check_rate_limit(client_ip)
-        except Exception as exc:
+            allowed, current = await run_in_threadpool(self._check_rate_limit, client_ip)
+        except redis.RedisError as exc:
             # Redis is down — fail open (allow request, log warning)
             logger.warning("Rate limiter Redis error (failing open): %s", exc)
             return await call_next(request)
@@ -100,6 +104,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         local window_start = tonumber(ARGV[2])
         local max_requests = tonumber(ARGV[3])
         local ttl = tonumber(ARGV[4])
+        local member = ARGV[5]
 
         -- Remove entries outside the window
         redis.call('ZREMRANGEBYSCORE', key, '-inf', window_start)
@@ -109,7 +114,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         if count < max_requests then
             -- Add this request
-            redis.call('ZADD', key, now, now .. '-' .. math.random(1000000))
+            redis.call('ZADD', key, now, member)
             redis.call('EXPIRE', key, ttl)
             return {1, count + 1}
         else
@@ -119,7 +124,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         result = r.eval(
             lua_script, 1, key,
-            now, window_start, self.max_requests, self.window_seconds + 10,
+            now, window_start, self.max_requests, self.window_seconds + 10, uuid4().hex,
         )
         allowed = bool(result[0])
         current = int(result[1])
