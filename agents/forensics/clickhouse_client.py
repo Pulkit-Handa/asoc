@@ -6,70 +6,39 @@ The MergeTree table ordered by (host_id, timestamp) enables sub-500ms
 correlation over 10B+ rows.
 """
 import logging
-import os
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
 
 from clickhouse_driver import Client
+
+from config.settings import cfg
 
 logger = logging.getLogger(__name__)
 
 
-def get_client() -> Client:
-    host = os.getenv("CLICKHOUSE_HOST", "localhost")
-    port = int(os.getenv("CLICKHOUSE_PORT", "9000"))
-    db   = os.getenv("CLICKHOUSE_DB", "asoc")
-    user = os.getenv("CLICKHOUSE_USER", "default")
-    pwd  = os.getenv("CLICKHOUSE_PASSWORD", "")
-    return Client(host=host, port=port, database=db, user=user, password=pwd)
-
-
-# ── Schema creation ──────────────────────────────────────────────────────────
-
-CREATE_EVENTS_TABLE = """
-CREATE TABLE IF NOT EXISTS events (
-    event_id       UUID           DEFAULT generateUUIDv4(),
-    timestamp      DateTime64(3),
-    host_id        String,
-    src_ip         IPv4,
-    dst_ip         IPv4,
-    dst_host       String         DEFAULT '',
-    user_account   LowCardinality(String),
-    process_hash   FixedString(64) DEFAULT '',
-    mitre_id       LowCardinality(String),
-    raw_log        String
-) ENGINE = MergeTree()
-PARTITION BY toYYYYMMDD(timestamp)
-ORDER BY (host_id, timestamp)
-TTL timestamp + INTERVAL 90 DAY
-SETTINGS index_granularity = 8192
-"""
-
-CREATE_EVENTS_MV = """
-CREATE MATERIALIZED VIEW IF NOT EXISTS events_by_src_ip
-ENGINE = AggregatingMergeTree()
-PARTITION BY toYYYYMMDD(timestamp)
-ORDER BY (src_ip, timestamp)
-AS SELECT
-    src_ip,
-    timestamp,
-    event_id,
-    host_id,
-    user_account,
-    mitre_id
-FROM events
-"""
+def get_client(database: str | None = None) -> Client:
+    return Client(
+        host=cfg.clickhouse_host,
+        port=cfg.clickhouse_port,
+        database=database or cfg.clickhouse_db,
+        user=cfg.clickhouse_user,
+        password=cfg.clickhouse_password.get_secret_value() if cfg.clickhouse_password else "",
+        connect_timeout=3,
+        send_receive_timeout=10,
+    )
 
 
 def init_schema():
-    client = get_client()
-    client.execute(CREATE_EVENTS_TABLE)
-    client.execute(CREATE_EVENTS_MV)
+    schema = Path(__file__).resolve().parents[2] / "data/clickhouse/migrations/001_init.sql"
+    statements = schema.read_text(encoding="utf-8").replace("asoc.", f"{cfg.clickhouse_db}.")
+    statements = statements.replace("CREATE DATABASE IF NOT EXISTS asoc;", f"CREATE DATABASE IF NOT EXISTS {cfg.clickhouse_db};")
+    with get_client(database="default") as client:
+        for statement in statements.split(";"):
+            if statement.strip():
+                client.execute(statement)
     logger.info("ClickHouse schema initialized")
-
-
-# ── Forensic correlation query ───────────────────────────────────────────────
 
 CORRELATION_QUERY = """
 SELECT
@@ -80,16 +49,16 @@ SELECT
     toString(dst_ip)      AS dst_ip,
     dst_host,
     user_account,
-    hex(process_hash)     AS process_hash,
+    toStringCutToZero(process_hash) AS process_hash,
     mitre_id,
     raw_log
 FROM events
 WHERE
     timestamp >= %(since)s
     AND (
-        src_ip = toIPv4OrDefault(%(src_ip)s)
-        OR user_account = %(user)s
-        OR process_hash = unhex(%(process_hash)s)
+        (%(src_ip)s != '' AND events.src_ip = toIPv4OrNull(%(src_ip)s))
+        OR (%(user)s != '' AND events.user_account = %(user)s)
+        OR (%(process_hash)s != '' AND lower(toStringCutToZero(events.process_hash)) = %(process_hash)s)
     )
 ORDER BY timestamp ASC
 LIMIT 10000
@@ -106,15 +75,18 @@ def query_correlated_events(
     Fetch all events correlated with the alert within the lookback window.
     Returns a list of dicts matching the events table schema.
     """
+    if not any((src_ip, user, process_hash)):
+        return []
+
     since = (
         datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
     ).strftime("%Y-%m-%d %H:%M:%S")
 
     params = {
         "since":        since,
-        "src_ip":       src_ip or "0.0.0.0",
+        "src_ip":       src_ip or "",
         "user":         user or "",
-        "process_hash": process_hash or ("0" * 64),
+        "process_hash": (process_hash or "").lower(),
     }
 
     client = None
@@ -125,9 +97,6 @@ def query_correlated_events(
         )
         col_names = [col[0] for col in columns]
         return [dict(zip(col_names, row)) for row in rows]
-    except Exception as exc:
-        logger.error("ClickHouse forensic query failed: %s", exc)
-        return []
     finally:
         if client:
             client.disconnect()
@@ -141,9 +110,9 @@ def insert_events(events: List[Dict[str, Any]]) -> int:
     try:
         client = get_client()
         client.execute(
-            "INSERT INTO events (timestamp, host_id, src_ip, dst_ip, dst_host, "
+            "INSERT INTO events (event_id, timestamp, host_id, src_ip, dst_ip, dst_host, "
             "user_account, process_hash, mitre_id, raw_log) VALUES",
-            events,
+            [{"event_id": uuid4(), **event} for event in events],
         )
         return len(events)
     finally:
