@@ -49,8 +49,14 @@ def build_kill_chain(
     G = nx.DiGraph()
 
     for event in events:
-        src  = event.get("src_ip") or event.get("host_id", "unknown")
-        dst  = event.get("dst_ip") or event.get("dst_host", "unknown")
+        src = event.get("src_ip")
+        dst = event.get("dst_ip")
+        if not src or src == "0.0.0.0":
+            src = event.get("host_id")
+        if not dst or dst == "0.0.0.0":
+            dst = event.get("dst_host")
+        if not src or not dst:
+            continue
         tech = event.get("mitre_id", "")
         ts   = event.get("timestamp", "")
 
@@ -60,7 +66,7 @@ def build_kill_chain(
             src, dst,
             technique=tech,
             timestamp=str(ts),
-            event_id=event.get("event_id", ""),
+            event_id=str(event.get("event_id", "")),
             user=event.get("user_account", ""),
         )
 
@@ -94,14 +100,15 @@ def forensics_node(state: SOCState) -> SOCState:
     # Detect lateral movement: multiple communities = segmented compromise
     if G.number_of_nodes() > 1:
         undirected = G.to_undirected()
-        communities = list(nx_community.louvain_communities(undirected))
-        lateral_movement = len(communities) > 1
+        communities = nx_community.louvain_communities(undirected, seed=0)
+        membership = {host: index for index, group in enumerate(communities) for host in group}
+        lateral_movement = any(membership[src] != membership[dst] for src, dst in G.edges)
     else:
         lateral_movement = False
 
     # Merge newly discovered MITRE techniques with Triage Agent's findings
     forensic_techniques = extract_techniques(G)
-    combined_techniques = list(
+    combined_techniques = sorted(
         set(state.get("mitre_techniques", [])) | set(forensic_techniques)
     )
 
