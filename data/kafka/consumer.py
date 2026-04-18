@@ -15,9 +15,13 @@ import logging
 import signal
 import time
 from datetime import datetime, timezone
+from ipaddress import IPv4Address
+from uuid import NAMESPACE_URL, uuid5
 
 from confluent_kafka import Consumer, KafkaException, TopicPartition
+from prometheus_client import Counter, Histogram, start_http_server
 
+from agents.forensics.clickhouse_client import insert_events
 from agents.orchestrator.graph import soc_app
 from agents.orchestrator.state import SOCState
 from agents.shared.telemetry import set_alert_id, setup_logging
@@ -31,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 RAW_LOGS_TOPIC = "security.raw_logs"
 POLL_TIMEOUT_S = 1.0
+PROCESSED_ALERTS = Counter("asoc_worker_alerts_total", "Alerts handled by the worker", ["result"])
+PROCESSING_TIME = Histogram("asoc_worker_processing_seconds", "Alert processing duration")
 
 
 def _build_consumer() -> Consumer:
@@ -76,6 +82,27 @@ def _normalize(raw: dict, alert_id: str) -> SOCState:
     }
 
 
+def _index_event(state: SOCState) -> None:
+    def ipv4_or_empty(value):
+        try:
+            return str(IPv4Address(value))
+        except (ValueError, TypeError):
+            return "0.0.0.0"
+
+    insert_events([{
+        "event_id": uuid5(NAMESPACE_URL, state["alert_id"]),
+        "timestamp": datetime.fromisoformat(state["ingested_at"]),
+        "host_id": state.get("host_id") or "",
+        "src_ip": ipv4_or_empty(state.get("src_ip")),
+        "dst_ip": ipv4_or_empty(state.get("dst_ip")),
+        "dst_host": "",
+        "user_account": state.get("user") or "",
+        "process_hash": (state.get("process_hash") or "")[:64],
+        "mitre_id": "",
+        "raw_log": state["raw_log"],
+    }])
+
+
 async def _process_with_retry(
     raw: dict,
     topic: str,
@@ -89,10 +116,14 @@ async def _process_with_retry(
     base_delay   = 1.0
     alert_id = raw.get("alert_id") or f"kafka_{topic}_{partition}_{offset}"
     set_alert_id(alert_id)
+    event_indexed = False
 
     for attempt in range(1, max_attempts + 1):
         try:
             state = _normalize(raw, alert_id)
+            if not event_indexed:
+                await asyncio.to_thread(_index_event, state)
+                event_indexed = True
 
             if attempt > 1:
                 logger.info("RETRY %d/%d: alert=%s", attempt, max_attempts, alert_id)
@@ -124,7 +155,8 @@ async def _process_with_retry(
                     await publish_event(alert_id, event)
             
             # Record final processing time in PostgreSQL if needed (using node's persisted state)
-            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            elapsed = time.monotonic() - t0
+            elapsed_ms = int(elapsed * 1000)
             from data.postgres.session import get_session
             from data.postgres.models import Incident
             from sqlalchemy import update
@@ -137,6 +169,8 @@ async def _process_with_retry(
                 session.commit()
                 
             await publish_done(alert_id)
+            PROCESSED_ALERTS.labels(result="processed").inc()
+            PROCESSING_TIME.observe(elapsed)
 
             logger.info(
                 "PROCESSED: alert=%s attempt=%d topic=%s offset=%d",
@@ -164,6 +198,7 @@ async def _process_with_retry(
                     alert_id,
                     raw,
                 )
+                PROCESSED_ALERTS.labels(result="dead_letter").inc()
 
 
 async def _handle_message(msg) -> None:
@@ -185,6 +220,7 @@ async def _handle_message(msg) -> None:
             msg.offset(),
             f"kafka_{msg.topic()}_{msg.partition()}_{msg.offset()}",
         )
+        PROCESSED_ALERTS.labels(result="malformed").inc()
         return
 
     await _process_with_retry(raw, msg.topic(), msg.partition(), msg.offset())
@@ -214,6 +250,8 @@ async def _process_batch(consumer, messages) -> None:
 
 async def run_consumer():
     setup_logging(cfg.log_level, use_json=cfg.log_format == "json")
+    if cfg.worker_metrics_port:
+        start_http_server(cfg.worker_metrics_port)
     consumer = _build_consumer()
     consumer.subscribe([RAW_LOGS_TOPIC])
 
