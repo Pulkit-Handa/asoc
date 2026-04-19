@@ -86,20 +86,29 @@ def send_to_dlq(
 
     from data.kafka.producer import _publish
 
+    _write_dlq_postgres(record)
+
     # The consumer can acknowledge the source message once Kafka confirms this write.
     _publish(cfg.kafka_dlq_topic, asdict(record), key=record.alert_id)
-
-    # Write to PostgreSQL for operator visibility
-    _write_dlq_postgres(record)
 
 
 def _write_dlq_postgres(record: DLQRecord) -> None:
     """Write DLQ record to PostgreSQL for the /admin/dlq API endpoint."""
     try:
+        from sqlalchemy.dialects.postgresql import insert
         from data.postgres.session import get_session
-        from data.postgres.models import Incident, IncidentStatus
+        from data.postgres.models import FailedAlert, Incident, IncidentStatus
 
         with get_session() as session:
+            values = {
+                "payload": record.payload,
+                "error": f"{record.error_type}: {record.error_message}",
+                "failed_at": datetime.fromisoformat(record.failed_at),
+            }
+            session.execute(
+                insert(FailedAlert).values(alert_id=record.alert_id, **values)
+                .on_conflict_do_update(index_elements=[FailedAlert.alert_id], set_=values)
+            )
             # Create a stub incident so the alert appears in the system
             existing = session.execute(
                 __import__("sqlalchemy").select(Incident).where(
@@ -117,6 +126,7 @@ def _write_dlq_postgres(record: DLQRecord) -> None:
                 ))
     except Exception as exc:
         logger.error("DLQ POSTGRES WRITE FAILED: %s", exc)
+        raise
 
 
 def build_retry_state(raw: dict, attempt: int) -> dict:
