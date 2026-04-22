@@ -15,15 +15,7 @@ scrape_configs:
     static_configs:
       - targets: ["asoc-triage-worker:9100"]
 
-  - job_name: "kafka"
-    static_configs:
-      - targets: ["kafka:9101"]
-
   - job_name: "clickhouse"
     static_configs:
       - targets: ["clickhouse:9363"]
 
-alerting:
-  alertmanagers:
-    - static_configs:
-        - targets: []
