@@ -35,4 +35,13 @@ Run the integration suite with `ASOC_TEST_BASE_URL=http://127.0.0.1:8080` in the
 poetry run pytest tests/integration -o addopts="" -q
 ```
 
+To measure coverage across the API and worker code in the Python test process, unset
+`ASOC_TEST_BASE_URL`, set `ASOC_DEV_MODE=true`, `LLM_PROVIDER=local`, and
+`EMBEDDING_MODEL=local-hashing`, and use the host-side database credentials from
+`env.example`. Keep the development stack running for the data dependencies.
+
+```sh
+poetry run pytest tests/unit tests/integration -o addopts="" --cov=. --cov-report=term --cov-fail-under=70 -q
+```
+
 See [the benchmark report](BENCHMARKS.md) for reproducing the local benchmark and load tests, and [the architecture guide](ARCHITECTURE_AND_ANALYSIS.md) for configuration and operational limits.
