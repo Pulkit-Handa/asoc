@@ -36,6 +36,7 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
     healthcheck:
       test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
+      start_period: 45s
       interval: 15s
       retries: 10
 
@@ -156,6 +157,7 @@ services:
       context: .
       dockerfile: Dockerfile
       target: worker
+    restart: on-failure
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       asoc-api:   { condition: service_healthy }
@@ -176,6 +178,8 @@ services:
       ANTHROPIC_API_KEY:   ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY:      ${OPENAI_API_KEY:-}
     command: python -m data.kafka.consumer
+    volumes:
+      - .:/app
 
   # ── Presentation Layer ──────────────────────────────────────────────────────
 
