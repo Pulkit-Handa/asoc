@@ -24,7 +24,7 @@ engine = create_engine(
     echo=False,
 )
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+SessionLocal = sessionmaker(autoflush=False, expire_on_commit=False, bind=engine)
 
 
 def init_db():
