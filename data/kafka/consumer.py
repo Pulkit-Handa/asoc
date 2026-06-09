@@ -54,7 +54,7 @@ def _build_consumer() -> Consumer:
 
 
 def _normalize(raw: dict, alert_id: str) -> SOCState:
-    fmt    = raw.get("format", "raw").lower()
+    fmt    = (raw.get("format") or "raw").lower()
     parsed = {}
 
     if fmt == "cef":
@@ -73,8 +73,8 @@ def _normalize(raw: dict, alert_id: str) -> SOCState:
         "process_hash": parsed.get("process_hash") or raw.get("process_hash"),
         "host_id":      parsed.get("host_id") or raw.get("host_id"),
         "ingested_at":  datetime.now(timezone.utc).isoformat(),
-        "threat_category": "", "severity_score": 0.0, "confidence_score": 0.0,
-        "mitre_techniques": [], "lessons_retrieved": [],
+        "threat_category": "", "severity_score": parsed.get("severity_score", 0.0), "confidence_score": 0.0,
+        "mitre_techniques": [parsed["mitre_id"]] if parsed.get("mitre_id") else [], "lessons_retrieved": [],
         "kill_chain_graph": {}, "lateral_movement": False,
         "blast_radius": 0, "exposure_score": 0.0, "crown_jewels_reachable": [],
         "decision": "MONITOR", "post_mortem": None, "lesson_stored": False,
@@ -98,7 +98,7 @@ def _index_event(state: SOCState) -> None:
         "dst_host": "",
         "user_account": state.get("user") or "",
         "process_hash": (state.get("process_hash") or "")[:64],
-        "mitre_id": "",
+        "mitre_id": next(iter(state.get("mitre_techniques", [])), ""),
         "raw_log": state["raw_log"],
     }])
 
@@ -128,12 +128,10 @@ async def _process_with_retry(
             if attempt > 1:
                 logger.info("RETRY %d/%d: alert=%s", attempt, max_attempts, alert_id)
 
-            config = {"configurable": {"thread_id": alert_id}}
-            
             from api.routers.stream import publish_event, publish_done
             
             t0 = time.monotonic()
-            async for chunk in soc_app.astream(state, config=config):
+            async for chunk in soc_app.astream(state, stream_mode="updates"):
                 for node_name, node_state in chunk.items():
                     event = {
                         "type":      "agent_step",

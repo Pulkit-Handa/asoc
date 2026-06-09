@@ -47,7 +47,7 @@ def post_decision_gate(state: SOCState) -> str:
     return END
 
 
-def build_graph(redis_url: str = "redis://localhost:6379") -> StateGraph:
+def build_graph():
     graph = StateGraph(SOCState)
 
     # ── Register nodes ───────────────────────────────────────────────────────
@@ -79,10 +79,8 @@ def build_graph(redis_url: str = "redis://localhost:6379") -> StateGraph:
     graph.add_edge("escalate", END)
     graph.add_edge("critic",   END)
 
-    # ── Compile with Redis checkpointer for state persistence ────────────────
-    from langgraph.checkpoint.memory import MemorySaver
-    checkpointer = MemorySaver()
-    return graph.compile(checkpointer=checkpointer)
+    # Kafka owns retries, PostgreSQL owns decisions, and Redis owns event history.
+    return graph.compile()
 
 
 # Module-level compiled graph (imported by Kafka consumer and API)
