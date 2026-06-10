@@ -122,6 +122,7 @@ def _write_dlq_postgres(record: DLQRecord) -> None:
                     threat_category="PROCESSING_FAILED",
                     decision="ESCALATE",       # Failed = escalate to human by default
                     status=IncidentStatus.ESCALATED,
+                    created_at=datetime.fromisoformat(record.failed_at),
                     escalation_reason=f"Pipeline failed: {record.error_type}: {record.error_message}",
                 ))
     except Exception as exc:

@@ -2,6 +2,7 @@
 Shared orchestrator nodes: decision logic and human escalation handler.
 """
 import logging
+from datetime import UTC, datetime
 from sqlalchemy.dialects.postgresql import insert
 
 from agents.orchestrator.state import SOCState
@@ -99,7 +100,7 @@ def _persist_incident(state: SOCState) -> None:
         "src_ip": state.get("src_ip"),
         "host_id": state.get("host_id"),
     }
-    statement = insert(Incident).values(alert_id=state["alert_id"], **values)
+    statement = insert(Incident).values(alert_id=state["alert_id"], created_at=datetime.now(UTC), **values)
     with get_session() as session:
         session.execute(statement.on_conflict_do_update(
             index_elements=[Incident.alert_id],
