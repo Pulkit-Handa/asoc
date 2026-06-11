@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, desc
 from sqlalchemy.orm import Session
 
@@ -44,10 +44,9 @@ class IncidentOut(BaseModel):
     status:            str
     confirmed_outcome: Optional[str]
     escalation_reason: Optional[str]
-    created_at:        datetime
+    created_at:        datetime | None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ── Routes ───────────────────────────────────────────────────────────────────
@@ -61,7 +60,7 @@ def list_incidents(
     db:       Session        = Depends(get_db),
 ):
     """List incidents, newest first. Use status= and decision= to filter."""
-    query = select(Incident).order_by(desc(Incident.created_at))
+    query = select(Incident).order_by(desc(Incident.created_at).nulls_last(), desc(Incident.id))
 
     if status:
         query = query.where(Incident.status == status.upper())
