@@ -5,6 +5,7 @@ POST /alerts         — ingest alert, run pipeline, publish SSE via Redis
 GET  /alerts/{id}    — fetch alert status from PostgreSQL
 """
 import logging
+from typing import Literal
 from uuid import uuid4
 
 from confluent_kafka import KafkaException
@@ -29,6 +30,7 @@ class AlertIngest(BaseModel):
     process_hash: str | None = None
     host_id:      str | None = None
     source:       str = "manual"
+    format:       Literal["raw", "cef", "syslog", "windows", "winevt"] = "raw"
 
 
 class AlertResponse(BaseModel):
@@ -57,6 +59,7 @@ def ingest_alert(
         "process_hash": payload.process_hash,
         "host_id": payload.host_id,
         "source": payload.source,
+        "format": payload.format,
     }
     
     try:
@@ -100,6 +103,8 @@ def get_alert(
         "decision":          row.decision,
         "mitre_techniques":  row.mitre_techniques,
         "status":            row.status,
+        "src_ip":            row.src_ip,
+        "host_id":           row.host_id,
         "confirmed_outcome": row.confirmed_outcome,
         "escalation_reason": row.escalation_reason,
         "processing_time_ms": row.processing_time_ms,
