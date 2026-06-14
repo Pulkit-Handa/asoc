@@ -23,7 +23,7 @@ import re
 from functools import lru_cache
 from typing import Optional
 
-from config.settings import cfg
+from config.settings import Environment, cfg
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +69,8 @@ class SecBERTClassifier:
     def _load_model(self) -> None:
         model_path = cfg.secbert_model_path or "jackaduma/SecBERT"
         if model_path == "jackaduma/SecBERT":
+            if cfg.asoc_env == Environment.PRODUCTION:
+                raise RuntimeError("SECBERT_MODEL_PATH must point to a fine-tuned classifier in production")
             logger.warning(
                 "SecBERT base model 'jackaduma/SecBERT' lacks classification weights. "
                 "Falling back to heuristic classifier for development. "
@@ -101,6 +103,8 @@ class SecBERTClassifier:
             )
             logger.info("SecBERT loaded: model=%s device=%s", model_path, device_idx)
         except Exception as exc:
+            if cfg.asoc_env == Environment.PRODUCTION:
+                raise RuntimeError("Configured SecBERT checkpoint could not be loaded") from exc
             logger.warning(
                 "SecBERT load failed (%s) — using heuristic fallback. "
                 "This is fine for dev but unacceptable for production.",
@@ -127,11 +131,17 @@ class SecBERTClassifier:
         results = self.classify_batch([text])
         return results[0]
 
+    @property
+    def uses_heuristics(self) -> bool:
+        return self._use_heuristic
+
     def classify_batch(self, texts: list[str]) -> list[ClassificationResult]:
         """
         Classify a batch of alerts in a single GPU forward pass.
         Much more efficient than calling classify() in a loop.
         """
+        if not texts:
+            return []
         if self._use_heuristic:
             return [self._heuristic_classify(t) for t in texts]
 
