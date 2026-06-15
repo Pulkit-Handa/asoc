@@ -47,7 +47,7 @@ def _retrieve_lessons(raw_log: str, category: str = "", n_results: int = 3) -> L
 
     lessons = [
         doc for doc, dist in zip(docs, distances)
-        if (1.0 - dist) >= 0.0  # Temporarily lowered to 0.0 for testing
+        if (1.0 - dist) >= cfg.lesson_min_similarity
     ]
 
     logger.debug(
@@ -79,7 +79,7 @@ def triage_node(state: SOCState) -> SOCState:
     )
 
     # 3. If lessons available, re-classify with enriched context
-    if lessons:
+    if lessons and not classifier.uses_heuristics:
         enriched = (
             f"Log: {state.get('raw_log', '')}\n\n"
             f"Relevant past lessons:\n" + "\n".join(f"- {l}" for l in lessons)
@@ -89,7 +89,7 @@ def triage_node(state: SOCState) -> SOCState:
         final_result = raw_result
 
     # 4. Map to MITRE techniques
-    techniques = get_techniques_for_category(final_result.category)
+    techniques = sorted(set(state.get("mitre_techniques", [])) | set(get_techniques_for_category(final_result.category)))
 
     # 5. Severity: combines threat category severity + confidence
     category_severity = {
@@ -109,7 +109,7 @@ def triage_node(state: SOCState) -> SOCState:
         "Benign": 0.05,
     }
     base_severity = category_severity.get(final_result.category, 0.50)
-    severity      = round(base_severity * final_result.confidence, 4)
+    severity      = round(max(state.get("severity_score", 0.0), base_severity * final_result.confidence), 4)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     logger.info(
