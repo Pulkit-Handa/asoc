@@ -9,12 +9,13 @@ tagged in the topology and trigger hard ESCALATE when reachable.
 """
 import json
 import logging
-import os
 from functools import lru_cache
 from typing import Set
 
 import networkx as nx
 import redis
+
+from config.settings import Environment, cfg
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +35,12 @@ _DEFAULT_CROWN_JEWEL_PATTERNS = {
 @lru_cache(maxsize=1)
 def _get_redis() -> redis.Redis:
     return redis.Redis(
-        host=os.getenv("REDIS_HOST", "localhost"),
-        port=int(os.getenv("REDIS_PORT", "6379")),
+        host=cfg.redis_host,
+        port=cfg.redis_port,
+        db=cfg.redis_db_topology,
+        password=cfg.redis_password.get_secret_value() if cfg.redis_password else None,
+        socket_connect_timeout=3,
+        socket_timeout=3,
         decode_responses=True,
     )
 
@@ -51,12 +56,15 @@ def load_topology() -> nx.Graph:
     if data:
         try:
             graph_data = json.loads(data)
-            G = nx.node_link_graph(graph_data)
+            edge_key = "edges" if "edges" in graph_data else "links"
+            G = nx.node_link_graph(graph_data, edges=edge_key)
             logger.debug("Loaded topology: %d nodes, %d edges", G.number_of_nodes(), G.number_of_edges())
             return G
         except Exception as exc:
             logger.error("Failed to parse topology from Redis: %s", exc)
 
+    if cfg.asoc_env != Environment.DEVELOPMENT:
+        raise RuntimeError("Network topology unavailable")
     logger.warning("No topology in Redis — using synthetic dev topology")
     return _build_synthetic_topology()
 
@@ -100,34 +108,42 @@ def get_crown_jewels() -> Set[str]:
     return set(data) if data else set()
 
 
-def is_crown_jewel(host_id: str) -> bool:
+def is_crown_jewel(
+    host_id: str, topology: nx.Graph | None = None, crown_jewels: set[str] | None = None,
+) -> bool:
     """
     Returns True if the given host is a crown-jewel asset.
     Checks both the explicit crown-jewel set and hostname pattern matching.
     """
     # Check explicit registry first
-    crown_jewels = get_crown_jewels()
+    if crown_jewels is None:
+        crown_jewels = get_crown_jewels()
     if host_id in crown_jewels:
         return True
 
     # Check topology node attribute
     try:
-        topo = load_topology()
+        topo = topology if topology is not None else load_topology()
         if topo.nodes.get(host_id, {}).get("crown_jewel"):
             return True
     except Exception:
         pass
 
     # Pattern-based fallback
-    host_lower = host_id.lower()
+    host_lower = str(host_id).lower()
     return any(pattern in host_lower for pattern in _DEFAULT_CROWN_JEWEL_PATTERNS)
 
 
 def save_topology(G: nx.Graph) -> None:
     """Persist topology graph to Redis."""
     r = _get_redis()
-    data = json.dumps(nx.node_link_data(G))
-    r.set(TOPOLOGY_KEY, data)
-    # Invalidate cache
+    data = json.dumps(nx.node_link_data(G, edges="links"))
+    crown_jewels = [node for node, attributes in G.nodes(data=True) if attributes.get("crown_jewel")]
+    with r.pipeline(transaction=True) as pipeline:
+        pipeline.set(TOPOLOGY_KEY, data)
+        pipeline.delete(CROWN_JEWEL_KEY)
+        if crown_jewels:
+            pipeline.sadd(CROWN_JEWEL_KEY, *crown_jewels)
+        pipeline.execute()
     
     logger.info("Topology saved: %d nodes, %d edges", G.number_of_nodes(), G.number_of_edges())

@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     redis_port: int = Field(6379)
     redis_password: Optional[SecretStr] = Field(None)
     redis_db_state: int    = Field(0, description="LangGraph checkpointing")
-    redis_db_topology: int = Field(1, description="Network topology graph")
+    redis_db_topology: int = Field(0, description="Network topology graph")
     redis_db_pubsub: int   = Field(2, description="SSE pub/sub channels")
     redis_db_ratelimit: int = Field(3, description="Rate limiting counters")
 
@@ -132,7 +132,7 @@ class Settings(BaseSettings):
     # ── Agent thresholds (match PRD) ──────────────────────────────────────────
     risk_gate_threshold: float       = Field(0.70, description="Min confidence to continue automation")
     escalate_exposure_threshold: float = Field(0.40, description="Exposure score that forces ESCALATE")
-    crown_jewel_weight: int           = Field(10,   description="Crown-jewel asset multiplier in BFS")
+    crown_jewel_weight: int           = Field(10, ge=1, description="Crown-jewel asset multiplier in BFS")
     lesson_min_similarity: float      = Field(0.30, description="Min cosine sim to use a retrieved lesson")
     lesson_review_required: bool      = Field(True, description="Require human review before lesson goes live")
 

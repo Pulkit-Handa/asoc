@@ -78,7 +78,7 @@ def build_example_topology() -> nx.Graph:
 
 
 def seed_topology():
-    from agents.blast_radius.topology import save_topology, CROWN_JEWEL_KEY, _get_redis
+    from agents.blast_radius.topology import save_topology
 
     logger.info("Building network topology...")
     G = build_example_topology()
@@ -86,13 +86,6 @@ def seed_topology():
     logger.info("Saving topology: %d nodes, %d edges", G.number_of_nodes(), G.number_of_edges())
     save_topology(G)
 
-    # Register crown jewels in Redis set
-    r = _get_redis()
-    crown_jewels = [n for n, d in G.nodes(data=True) if d.get("crown_jewel")]
-    if crown_jewels:
-        r.delete(CROWN_JEWEL_KEY)
-        r.sadd(CROWN_JEWEL_KEY, *crown_jewels)
-        logger.info("Crown jewels registered: %s", crown_jewels)
 
 
 # ── MITRE Baseline Lessons ────────────────────────────────────────────────────
@@ -143,16 +136,15 @@ MITRE_BASELINE_LESSONS = [
 
 def seed_lessons():
     from agents.shared.chroma_client import get_lessons_collection
-    from uuid import uuid4
     from datetime import datetime, timezone
 
     collection = get_lessons_collection()
     logger.info("Seeding %d baseline MITRE lessons into ChromaDB...", len(MITRE_BASELINE_LESSONS))
 
     for lesson in MITRE_BASELINE_LESSONS:
-        lesson_id = f"baseline_{uuid4().hex[:8]}"
+        lesson_id = f"baseline_{lesson['mitre']}"
         try:
-            collection.add(
+            collection.upsert(
                 documents=[lesson["text"]],
                 metadatas=[{
                     "category":   lesson["category"],

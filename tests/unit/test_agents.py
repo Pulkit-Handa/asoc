@@ -92,7 +92,7 @@ class TestBlastRadius:
 
     @patch("agents.blast_radius.agent.is_crown_jewel")
     def test_crown_jewel_reachable_forces_high_exposure(self, mock_cj):
-        mock_cj.side_effect = lambda n: n in ("db-01", "dc-01")
+        mock_cj.side_effect = lambda n, *_: n in ("db-01", "dc-01")
 
         from agents.blast_radius.agent import compute_blast_radius
         count, exposure, crown_jewels = compute_blast_radius("web-01", self.G, 10)

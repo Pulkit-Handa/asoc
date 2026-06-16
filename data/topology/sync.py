@@ -28,7 +28,7 @@ from typing import Optional
 
 import networkx as nx
 
-from agents.blast_radius.topology import save_topology, CROWN_JEWEL_KEY, _get_redis
+from agents.blast_radius.topology import save_topology, _get_redis
 from config.settings import cfg
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,6 @@ def sync_topology() -> tuple[int, int]:
         return 0, 0
 
     save_topology(graph)
-    _update_crown_jewels(graph)
 
     nodes = graph.number_of_nodes()
     edges = graph.number_of_edges()
@@ -73,15 +72,6 @@ def sync_topology() -> tuple[int, int]:
     return nodes, edges
 
 
-def _update_crown_jewels(graph: nx.Graph) -> None:
-    r = _get_redis()
-    crown_jewels = [n for n, d in graph.nodes(data=True) if d.get("crown_jewel")]
-    if crown_jewels:
-        r.delete(CROWN_JEWEL_KEY)
-        r.sadd(CROWN_JEWEL_KEY, *crown_jewels)
-        logger.info("Crown jewels updated: %d assets", len(crown_jewels))
-
-
 def _record_sync_time() -> None:
     r = _get_redis()
     r.set("asoc:topology:last_sync", datetime.now(timezone.utc).isoformat())
@@ -91,7 +81,7 @@ def get_last_sync_time() -> Optional[str]:
     try:
         r = _get_redis()
         val = r.get("asoc:topology:last_sync")
-        return val.decode() if val else None
+        return val
     except Exception:
         return None
 

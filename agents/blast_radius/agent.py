@@ -10,25 +10,21 @@ Analogous to Value at Risk (VaR) in financial systems:
   - exposure_score = 1.0  → domain controller or DB reachable
 """
 import logging
-import os
 from typing import List
 
 import networkx as nx
-import redis
 
 from agents.orchestrator.state import SOCState
-from agents.blast_radius.topology import load_topology, is_crown_jewel
+from agents.blast_radius.topology import get_crown_jewels, load_topology, is_crown_jewel
+from config.settings import cfg
 
 logger = logging.getLogger(__name__)
-
-ESCALATE_EXPOSURE_THRESHOLD = 0.40
-CROWN_JEWEL_WEIGHT = 10          # Crown-jewel assets count 10x in exposure calc
-
 
 def compute_blast_radius(
     compromised_host: str,
     topology: nx.Graph,
     total_assets: int,
+    registered_jewels: set[str] | None = None,
 ) -> tuple[int, float, List[str]]:
     """
     BFS from compromised_host over the network topology.
@@ -39,13 +35,12 @@ def compute_blast_radius(
         # Fail-closed security behavior: unknown host risk is high
         return 0, 1.0, ["unknown-assets"]
 
-    reachable_tree = nx.bfs_tree(topology, compromised_host)
-    reachable_nodes = list(reachable_tree.nodes)
-
-    crown_jewels = [n for n in reachable_nodes if is_crown_jewel(n)]
+    reachable_nodes = [compromised_host, *(dst for _, dst in nx.bfs_edges(topology, compromised_host))]
+    registry = registered_jewels or set()
+    crown_jewels = [n for n in reachable_nodes if is_crown_jewel(n, topology, registry)]
 
     # Weighted exposure: crown-jewel hosts count CROWN_JEWEL_WEIGHT × normal hosts
-    weighted_count = len(reachable_nodes) + CROWN_JEWEL_WEIGHT * len(crown_jewels)
+    weighted_count = len(reachable_nodes) + (cfg.crown_jewel_weight - 1) * len(crown_jewels)
     exposure = min(1.0, weighted_count / max(total_assets, 1))
 
     return len(reachable_nodes), round(exposure, 4), crown_jewels
@@ -63,24 +58,25 @@ def blast_radius_node(state: SOCState) -> SOCState:
     # Identify compromised host from kill-chain graph's first node
     graph_data = state.get("kill_chain_graph", {})
     nodes = graph_data.get("nodes", [])
-    compromised_host = nodes[0]["id"] if nodes else state.get("src_ip", "unknown")
-
     topology      = load_topology()
     total_assets  = topology.number_of_nodes() or 1
+    candidates = [state.get("host_id"), state.get("src_ip"), *(node.get("id") for node in nodes)]
+    compromised_host = next((host for host in candidates if host and host in topology), None)
 
     asset_count, exposure, crown_jewels = compute_blast_radius(
-        compromised_host=compromised_host,
+        compromised_host=compromised_host or next((host for host in candidates if host), "unknown"),
         topology=topology,
         total_assets=total_assets,
+        registered_jewels=get_crown_jewels(),
     )
 
     # Hard override: high exposure forces ESCALATE regardless of confidence
     current_decision = state.get("decision", "MONITOR")
-    if exposure > ESCALATE_EXPOSURE_THRESHOLD:
+    if exposure > cfg.escalate_exposure_threshold:
         new_decision      = "ESCALATE"
         escalation_reason = (
             f"Blast radius exposure {exposure:.3f} exceeds threshold "
-            f"{ESCALATE_EXPOSURE_THRESHOLD}. "
+            f"{cfg.escalate_exposure_threshold}. "
             f"Crown jewels reachable: {crown_jewels or 'none'}"
         )
         logger.warning(
