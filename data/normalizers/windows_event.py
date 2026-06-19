@@ -52,25 +52,25 @@ def _parse_json_event(log_data: str) -> Dict[str, Any]:
     try:
         data    = json.loads(log_data)
         winlog  = data.get("winlog", data)
-        event_data = winlog.get("event_data", {})
+        event_data = winlog.get("event_data") or {}
         event_id   = int(winlog.get("event_id", 0))
 
         result = {
-            "host_id":       data.get("host", {}).get("name", ""),
+            "host_id":       (data.get("host") or {}).get("name") or winlog.get("computer_name", ""),
             "event_id":      event_id,
-            "src_ip":        event_data.get("IpAddress", "").replace("-", ""),
+            "src_ip":        _clean_ip(event_data.get("IpAddress")),
             "user":          (
                 event_data.get("TargetUserName") or
                 event_data.get("SubjectUserName", "")
             ),
-            "process_hash":  event_data.get("Hashes", "").split("=")[-1],
+            "process_hash":  _read_hashes(event_data.get("Hashes")),
             "application":   event_data.get("ProcessName", ""),
             "mitre_id":      _EVENT_TO_MITRE.get(event_id, ""),
             "severity_score": 0.7 if event_id in _HIGH_SEVERITY_EVENTS else 0.3,
         }
         return {k: v for k, v in result.items() if v}
 
-    except (json.JSONDecodeError, KeyError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         return {}
 
 
@@ -78,7 +78,7 @@ def _parse_xml_event(log_data: str) -> Dict[str, Any]:
     """Parse raw Windows XML Event Log format."""
     try:
         root = ET.fromstring(log_data)
-        ns   = _WS_NS
+        ns   = _WS_NS if root.tag.startswith(_WS_NS) else ""
 
         system    = root.find(f"{ns}System")
         event_data = root.find(f"{ns}EventData")
@@ -105,17 +105,19 @@ def _parse_xml_event(log_data: str) -> Dict[str, Any]:
                 name  = data_el.get("Name", "")
                 value = (data_el.text or "").strip()
                 if name == "IpAddress":
-                    result["src_ip"] = value
-                elif name in ("TargetUserName", "SubjectUserName"):
+                    result["src_ip"] = _clean_ip(value)
+                elif name == "TargetUserName" and value:
+                    result["user"] = value
+                elif name == "SubjectUserName":
                     result.setdefault("user", value)
                 elif name == "ProcessName":
                     result["application"] = value
                 elif name == "Hashes":
-                    result["process_hash"] = value.split("=")[-1]
+                    result["process_hash"] = _read_hashes(value)
 
         return {k: v for k, v in result.items() if v}
 
-    except ET.ParseError:
+    except (ET.ParseError, ValueError, TypeError):
         return {}
 
 
@@ -139,3 +141,17 @@ def _parse_text_event(log_data: str) -> Dict[str, Any]:
         result["severity_score"] = 0.7 if event_id in _HIGH_SEVERITY_EVENTS else 0.3
 
     return result
+
+
+def _clean_ip(value: str | None) -> str:
+    return value.strip() if value and value.strip() != "-" else ""
+
+
+def _read_hashes(value: str | None) -> str:
+    if not value:
+        return ""
+    fields = dict(part.strip().partition("=")[::2] for part in value.split(","))
+    for algorithm in ("SHA256", "SHA1", "MD5"):
+        if fields.get(algorithm):
+            return fields[algorithm].lower()
+    return value.strip() if "=" not in value else ""
