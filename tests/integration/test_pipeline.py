@@ -32,21 +32,41 @@ from httpx import AsyncClient, ASGITransport
 # Force dev mode for tests
 os.environ.setdefault("ASOC_ENV", "development")
 os.environ.setdefault("ASOC_DEV_MODE", "true")
-os.environ.setdefault("LLM_PROVIDER", "ollama")       # free for CI
-os.environ.setdefault("OLLAMA_MODEL", "llama3.2")
+os.environ.setdefault("LLM_PROVIDER", "local")
+os.environ.setdefault("EMBEDDING_MODEL", "local-hashing")
 
 from api.main import app
 
-HEADERS = {"Authorization": "ApiKey dev-simulation-key"}
+pytestmark = pytest.mark.integration
+
+HEADERS = {}
 
 
 @pytest_asyncio.fixture
 async def client():
+    if base_url := os.getenv("ASOC_TEST_BASE_URL"):
+        async with AsyncClient(base_url=base_url, timeout=30) as c:
+            yield c
+        return
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",
     ) as c:
         yield c
+
+
+async def read_activity(client: AsyncClient, stream_url: str) -> list[str]:
+    event_types = []
+    async with client.stream("GET", stream_url, headers=HEADERS) as response:
+        assert response.status_code == 200
+        async for line in response.aiter_lines():
+            if line.startswith("event: "):
+                event_type = line.removeprefix("event: ")
+                event_types.append(event_type)
+                if event_type in ("done", "error", "timeout"):
+                    break
+    assert event_types[-1:] == ["done"], event_types
+    return event_types
 
 
 # ── Health ────────────────────────────────────────────────────────────────────
@@ -140,20 +160,15 @@ async def test_alert_pipeline_completes(client: AsyncClient):
     assert resp.status_code == 202
     alert_id = resp.json()["alert_id"]
 
-    # Poll until decision is written (max 30 seconds — P99 target is <5s)
-    for _ in range(30):
-        await asyncio.sleep(1)
-        status_resp = await client.get(f"/alerts/{alert_id}", headers=HEADERS)
-        if status_resp.status_code == 200:
-            body = status_resp.json()
-            assert body["decision"] in ("ESCALATE", "MONITOR", "AUTO_CLOSE"), \
-                f"Unexpected decision: {body['decision']}"
-            assert 0.0 <= body["confidence_score"] <= 1.0
-            assert 0.0 <= body["exposure_score"] <= 1.0
-            assert body["processing_time_ms"] is not None
-            return
-
-    pytest.fail(f"Pipeline did not complete within 30s for alert {alert_id}")
+    assert "agent_step" in await read_activity(client, resp.json()["stream_url"])
+    status_resp = await client.get(f"/alerts/{alert_id}", headers=HEADERS)
+    assert status_resp.status_code == 200
+    body = status_resp.json()
+    assert body["decision"] in ("ESCALATE", "MONITOR", "AUTO_CLOSE")
+    assert 0.0 <= body["confidence_score"] <= 1.0
+    assert 0.0 <= body["exposure_score"] <= 1.0
+    assert body["processing_time_ms"] is not None
+    assert body["host_id"] == "db-primary"
 
 
 @pytest.mark.asyncio
@@ -180,9 +195,9 @@ async def test_submit_outcome_triggers_critic(client: AsyncClient):
         json={"raw_log": "powershell.exe -EncodedCommand SgBvAGIA user=bob host_id=wks-01"},
         headers=HEADERS,
     )
+    assert resp.status_code == 202
     alert_id = resp.json()["alert_id"]
-
-    await asyncio.sleep(8)  # Wait for pipeline
+    await read_activity(client, resp.json()["stream_url"])
 
     outcome_resp = await client.post(
         f"/incidents/{alert_id}/outcome",
@@ -196,6 +211,18 @@ async def test_submit_outcome_triggers_critic(client: AsyncClient):
     assert outcome_resp.status_code == 200
     body = outcome_resp.json()
     assert body["lesson_triggered"] is True
+    for _ in range(20):
+        reviews = await client.get("/reviews", headers=HEADERS)
+        assert reviews.status_code == 200
+        review = next((item for item in reviews.json() if item["alert_id"] == alert_id), None)
+        if review is not None:
+            break
+        await asyncio.sleep(0.2)
+    assert review is not None
+    approval = await client.post(f"/reviews/{review['id']}/approve", headers=HEADERS, json={})
+    assert approval.status_code == 200
+    lessons = await client.get("/lessons", headers=HEADERS)
+    assert any(lesson["id"] == approval.json()["lesson_id"] for lesson in lessons.json())
 
 
 # ── Lessons ───────────────────────────────────────────────────────────────────
