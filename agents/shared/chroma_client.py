@@ -21,6 +21,7 @@ from functools import lru_cache
 
 import chromadb
 from chromadb.config import Settings
+from chromadb.telemetry.product import ProductTelemetryClient, ProductTelemetryEvent
 
 from agents.shared.embedding import LOCAL_MODEL, get_embedding_function, get_model_name
 from config.settings import cfg
@@ -31,6 +32,17 @@ COLLECTION_LESSONS = "trade_lessons"
 COLLECTION_TACTICS = "tactic_patterns"
 COLLECTION_ANALYST = "analyst_context"
 
+
+class DisabledTelemetry(ProductTelemetryClient):
+    def capture(self, event: ProductTelemetryEvent) -> None:
+        """Discard analytics events for the ASOC client."""
+
+
+def _chroma_settings() -> Settings:
+    return Settings(
+        anonymized_telemetry=False,
+        chroma_product_telemetry_impl="agents.shared.chroma_client.DisabledTelemetry",
+    )
 
 def _collection_name(name: str) -> str:
     # Offline vectors have their own space, independent of existing model-backed data.
@@ -44,7 +56,7 @@ def get_chroma_client() -> chromadb.Client:
     if use_persistent:
         persist_path = cfg.chromadb_persist_path
         logger.info("ChromaDB: persistent mode at %s", persist_path)
-        return chromadb.PersistentClient(path=persist_path, settings=Settings(anonymized_telemetry=False))
+        return chromadb.PersistentClient(path=persist_path, settings=_chroma_settings())
 
     chroma_host = cfg.chromadb_host
     chroma_port = cfg.chromadb_port
@@ -52,7 +64,7 @@ def get_chroma_client() -> chromadb.Client:
     return chromadb.HttpClient(
         host=chroma_host,
         port=chroma_port,
-        settings=Settings(anonymized_telemetry=False),
+        settings=_chroma_settings(),
     )
 
 
