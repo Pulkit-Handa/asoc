@@ -12,3 +12,9 @@ def test_cef_keeps_escaped_header_characters():
     assert result["device_vendor"] == "ACME|Labs"
     assert result["device_version"] == "1\\"
     assert result["src_ip"] == "192.0.2.1"
+
+
+def test_cef_extension_preserves_message_values():
+    result = normalize_cef(r"CEF:0|Vendor|Product|1|42|Alert|3|msg=a=b | x\=y src=192.0.2.1")
+    assert result["message"] == "a=b | x=y"
+    assert result["src_ip"] == "192.0.2.1"
