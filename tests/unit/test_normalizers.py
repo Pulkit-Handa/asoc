@@ -18,3 +18,9 @@ def test_cef_extension_preserves_message_values():
     result = normalize_cef(r"CEF:0|Vendor|Product|1|42|Alert|3|msg=a=b | x\=y src=192.0.2.1")
     assert result["message"] == "a=b | x=y"
     assert result["src_ip"] == "192.0.2.1"
+
+
+def test_cef_clamps_numeric_severity():
+    base = "CEF:0|Vendor|Product|1|42|Alert|{}|src=192.0.2.1"
+    assert normalize_cef(base.format(-2))["severity_score"] == 0
+    assert normalize_cef(base.format(20))["severity_score"] == 1
