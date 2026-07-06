@@ -24,3 +24,14 @@ def test_cef_clamps_numeric_severity():
     base = "CEF:0|Vendor|Product|1|42|Alert|{}|src=192.0.2.1"
     assert normalize_cef(base.format(-2))["severity_score"] == 0
     assert normalize_cef(base.format(20))["severity_score"] == 1
+
+
+def test_syslog_accepts_rfc5424_structured_data():
+    result = normalize_syslog(
+        '<34>1 2026-08-01T10:00:00Z edge sshd 111 ID42 '
+        '[origin label="two words"][meta trace="3"] Accepted for alice from 192.0.2.5'
+    )
+    assert result["host_id"] == "edge"
+    assert result["application"] == "sshd"
+    assert result["src_ip"] == "192.0.2.5"
+    assert result["user"] == "alice"
