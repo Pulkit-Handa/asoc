@@ -35,3 +35,10 @@ def test_syslog_accepts_rfc5424_structured_data():
     assert result["application"] == "sshd"
     assert result["src_ip"] == "192.0.2.5"
     assert result["user"] == "alice"
+
+
+def test_syslog_maps_legacy_priority():
+    result = normalize_syslog("<35>Dec  7 04:05:06 host sshd[123]: Message")
+    assert result["host_id"] == "host"
+    assert result["application"] == "sshd"
+    assert result["severity_score"] == 4 / 7
