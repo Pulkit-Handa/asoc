@@ -42,3 +42,9 @@ def test_syslog_maps_legacy_priority():
     assert result["host_id"] == "host"
     assert result["application"] == "sshd"
     assert result["severity_score"] == 4 / 7
+
+
+def test_syslog_filters_invalid_ipv4_candidates():
+    result = normalize_syslog("invalid 999.1.2.3, from 192.0.2.5 to 198.51.100.7")
+    assert result["src_ip"] == "192.0.2.5"
+    assert result["dst_ip"] == "198.51.100.7"
