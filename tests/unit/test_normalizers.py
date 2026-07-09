@@ -48,3 +48,9 @@ def test_syslog_filters_invalid_ipv4_candidates():
     result = normalize_syslog("invalid 999.1.2.3, from 192.0.2.5 to 198.51.100.7")
     assert result["src_ip"] == "192.0.2.5"
     assert result["dst_ip"] == "198.51.100.7"
+
+
+def test_syslog_accepts_empty_rfc5424_message():
+    result = normalize_syslog("<34>1 2026-08-01T10:00:00Z edge sshd 111 ID42 -")
+    assert result["host_id"] == "edge"
+    assert result["message"] == ""
