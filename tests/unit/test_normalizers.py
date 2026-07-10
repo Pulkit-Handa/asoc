@@ -54,3 +54,8 @@ def test_syslog_accepts_empty_rfc5424_message():
     result = normalize_syslog("<34>1 2026-08-01T10:00:00Z edge sshd 111 ID42 -")
     assert result["host_id"] == "edge"
     assert result["message"] == ""
+
+
+def test_windows_rejects_invalid_winlog_shapes():
+    assert normalize_windows_event('{"winlog": 2}') == {}
+    assert normalize_windows_event('{"winlog":{"event_id":null}}') == {}
