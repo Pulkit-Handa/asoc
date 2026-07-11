@@ -59,3 +59,12 @@ def test_syslog_accepts_empty_rfc5424_message():
 def test_windows_rejects_invalid_winlog_shapes():
     assert normalize_windows_event('{"winlog": 2}') == {}
     assert normalize_windows_event('{"winlog":{"event_id":null}}') == {}
+
+
+def test_windows_accepts_windows_event_without_host_object():
+    result = normalize_windows_event(
+        '{"winlog":{"computer_name":"node","event_id":4624,"event_data":null}}'
+    )
+    assert result["host_id"] == "node"
+    assert result["event_id"] == 4624
+    assert result["mitre_id"] == "T1078"
