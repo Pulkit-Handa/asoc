@@ -68,3 +68,10 @@ def test_windows_accepts_windows_event_without_host_object():
     assert result["host_id"] == "node"
     assert result["event_id"] == 4624
     assert result["mitre_id"] == "T1078"
+
+
+def test_windows_prefers_sha256_field():
+    result = normalize_windows_event(
+        '{"winlog":{"event_id":4688,"event_data":{"Hashes":"SHA256=AA,MD5=BB"}}}'
+    )
+    assert result["process_hash"] == "aa"
