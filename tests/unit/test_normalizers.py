@@ -75,3 +75,14 @@ def test_windows_prefers_sha256_field():
         '{"winlog":{"event_id":4688,"event_data":{"Hashes":"SHA256=AA,MD5=BB"}}}'
     )
     assert result["process_hash"] == "aa"
+
+
+def test_windows_xml_prefers_target_user_over_subject():
+    result = normalize_windows_event(
+        '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">'
+        '<System><EventID>4624</EventID></System><EventData>'
+        '<Data Name="SubjectUserName">system</Data><Data Name="TargetUserName">alice</Data>'
+        '<Data Name="IpAddress">-</Data></EventData></Event>'
+    )
+    assert result["user"] == "alice"
+    assert "src_ip" not in result
