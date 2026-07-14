@@ -86,3 +86,9 @@ def test_windows_xml_prefers_target_user_over_subject():
     )
     assert result["user"] == "alice"
     assert "src_ip" not in result
+
+
+def test_windows_xml_handles_namespace_free_and_invalid_ids():
+    assert normalize_windows_event("<Event><System><EventID>no</EventID></System></Event>") == {}
+    result = normalize_windows_event("<Event><System><EventID>7045</EventID></System></Event>")
+    assert result["mitre_id"] == "T1543"
