@@ -92,3 +92,10 @@ def test_windows_xml_handles_namespace_free_and_invalid_ids():
     assert normalize_windows_event("<Event><System><EventID>no</EventID></System></Event>") == {}
     result = normalize_windows_event("<Event><System><EventID>7045</EventID></System></Event>")
     assert result["mitre_id"] == "T1543"
+
+
+def test_windows_extracts_fields_from_text():
+    result = normalize_windows_event("Event ID: 4625\nAccount Name: alice\nRemote address: 192.0.2.5")
+    assert result["user"] == "alice"
+    assert result["src_ip"] == "192.0.2.5"
+    assert result["event_id"] == 4625
