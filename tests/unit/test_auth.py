@@ -1,0 +1,33 @@
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from api.middleware.auth import JWTAuthMiddleware
+from api.routers.auth import _create_access_token, _create_refresh_token
+from config.settings import cfg
+
+
+@pytest.fixture
+def auth_client(monkeypatch):
+    monkeypatch.setattr(cfg, "asoc_dev_mode", False)
+    monkeypatch.setattr(cfg, "api_keys", "fixture-key")
+    app = FastAPI()
+    app.add_middleware(JWTAuthMiddleware)
+
+    @app.get("/health/ready")
+    def readiness():
+        return {"ready": True}
+
+    @app.get("/incidents")
+    def incidents(request: Request):
+        return request.state.principal
+
+    @app.post("/alerts")
+    def alerts(request: Request):
+        return request.state.principal
+
+    return TestClient(app)
+
+
+def test_readiness_is_public(auth_client):
+    assert auth_client.get("/health/ready").json() == {"ready": True}
