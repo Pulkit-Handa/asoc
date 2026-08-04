@@ -31,3 +31,9 @@ def auth_client(monkeypatch):
 
 def test_readiness_is_public(auth_client):
     assert auth_client.get("/health/ready").json() == {"ready": True}
+
+
+def test_protected_endpoint_rejects_anonymous_requests(auth_client):
+    response = auth_client.get("/incidents")
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
