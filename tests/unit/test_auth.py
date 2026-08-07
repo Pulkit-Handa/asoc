@@ -49,3 +49,9 @@ def test_refresh_token_is_not_an_access_token(auth_client):
     token = _create_refresh_token("alice", "ANALYST")
     response = auth_client.get("/incidents", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 401
+
+
+def test_valid_api_key_identifies_ingestion_principal(auth_client):
+    response = auth_client.post("/alerts", headers={"Authorization": "ApiKey fixture-key"})
+    assert response.status_code == 200
+    assert response.json() == {"username": "ingestion_key", "role": "ANALYST"}
