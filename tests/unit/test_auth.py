@@ -60,3 +60,13 @@ def test_valid_api_key_identifies_ingestion_principal(auth_client):
 def test_api_key_is_scoped_to_ingestion(auth_client):
     response = auth_client.get("/incidents", headers={"Authorization": "ApiKey fixture-key"})
     assert response.status_code == 403
+
+
+def test_local_password_requires_development_mode(monkeypatch):
+    from api.routers.auth import _authenticate
+
+    monkeypatch.setattr(cfg, "asoc_admin_password_hash", None)
+    monkeypatch.setattr(cfg, "asoc_dev_mode", False)
+    assert _authenticate("analyst1", "admin") is None
+    monkeypatch.setattr(cfg, "asoc_dev_mode", True)
+    assert _authenticate("analyst1", "admin")["role"] == "ANALYST"
