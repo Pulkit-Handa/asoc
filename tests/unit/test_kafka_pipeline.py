@@ -24,3 +24,22 @@ def test_worker_passes_winlog_mitre_id_into_triage():
         "log": '{"winlog":{"event_id":7045,"event_data":{}}}',
     }, "sample")
     assert state["mitre_techniques"] == ["T1543"]
+
+
+def broker_message(value, offset=4, partition=0):
+    return SimpleNamespace(
+        value=lambda: value,
+        topic=lambda: "security.raw_logs",
+        offset=lambda: offset,
+        partition=lambda: partition,
+    )
+
+
+async def test_malformed_message_is_sent_to_dlq(monkeypatch):
+    dead_letter = Mock()
+    monkeypatch.setattr(consumer, "send_to_dlq", dead_letter)
+    await consumer._handle_message(broker_message(b"[]"))
+    arguments = dead_letter.call_args.args
+    assert arguments[0] == "[]"
+    assert isinstance(arguments[1], ValueError)
+    assert arguments[6] == "kafka_security.raw_logs_0_4"
