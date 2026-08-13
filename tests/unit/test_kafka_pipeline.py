@@ -43,3 +43,12 @@ async def test_malformed_message_is_sent_to_dlq(monkeypatch):
     assert arguments[0] == "[]"
     assert isinstance(arguments[1], ValueError)
     assert arguments[6] == "kafka_security.raw_logs_0_4"
+
+
+async def test_valid_message_reaches_pipeline(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    process = AsyncMock()
+    monkeypatch.setattr(consumer, "_process_with_retry", process)
+    await consumer._handle_message(broker_message(b'{"log":"heartbeat"}', offset=5))
+    process.assert_awaited_once_with({"log": "heartbeat"}, "security.raw_logs", 0, 5)
