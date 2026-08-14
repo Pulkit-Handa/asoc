@@ -52,3 +52,18 @@ async def test_valid_message_reaches_pipeline(monkeypatch):
     monkeypatch.setattr(consumer, "_process_with_retry", process)
     await consumer._handle_message(broker_message(b'{"log":"heartbeat"}', offset=5))
     process.assert_awaited_once_with({"log": "heartbeat"}, "security.raw_logs", 0, 5)
+
+
+async def test_batch_acknowledges_completed_partitions(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    process = AsyncMock()
+    monkeypatch.setattr(consumer, "_handle_message", process)
+    broker = Mock()
+    broker.commit.return_value = []
+    records = [broker_message(b"", 1), broker_message(b"", 2), broker_message(b"", 8, 1)]
+    await consumer._process_batch(broker, records)
+    assert process.await_count == 3
+    commit = broker.commit.call_args.kwargs
+    assert not commit["asynchronous"]
+    assert {p.partition: p.offset for p in commit["offsets"]} == {0: 3, 1: 9}
