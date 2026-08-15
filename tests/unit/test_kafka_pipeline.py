@@ -67,3 +67,13 @@ async def test_batch_acknowledges_completed_partitions(monkeypatch):
     commit = broker.commit.call_args.kwargs
     assert not commit["asynchronous"]
     assert {p.partition: p.offset for p in commit["offsets"]} == {0: 3, 1: 9}
+
+
+async def test_batch_does_not_acknowledge_on_dlq_failure(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(consumer, "_handle_message", AsyncMock(side_effect=OSError("storage unavailable")))
+    broker = Mock()
+    with pytest.raises(OSError, match="storage unavailable"):
+        await consumer._process_batch(broker, [broker_message(b"{}")])
+    broker.commit.assert_not_called()
