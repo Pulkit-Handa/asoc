@@ -77,3 +77,14 @@ async def test_batch_does_not_acknowledge_on_dlq_failure(monkeypatch):
     with pytest.raises(OSError, match="storage unavailable"):
         await consumer._process_batch(broker, [broker_message(b"{}")])
     broker.commit.assert_not_called()
+
+
+def test_producer_waits_for_delivery_callback(monkeypatch):
+    broker = Mock()
+    broker.poll.side_effect = lambda _timeout: broker.produce.call_args.kwargs["callback"](
+        None, SimpleNamespace(topic=lambda: "topic", partition=lambda: 0, offset=lambda: 0),
+    )
+    monkeypatch.setattr(producer, "_get_producer", lambda: broker)
+    producer._publish("topic", {"log": "heartbeat"})
+    assert broker.poll.call_count == 1
+    assert broker.produce.call_args.kwargs["value"] == b'{"log": "heartbeat"}'
