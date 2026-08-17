@@ -88,3 +88,16 @@ def test_producer_waits_for_delivery_callback(monkeypatch):
     producer._publish("topic", {"log": "heartbeat"})
     assert broker.poll.call_count == 1
     assert broker.produce.call_args.kwargs["value"] == b'{"log": "heartbeat"}'
+
+
+def test_producer_raises_delivery_errors(monkeypatch):
+    from confluent_kafka import KafkaError, KafkaException
+
+    broker = Mock()
+    kafka_error = KafkaError(KafkaError._MSG_TIMED_OUT)
+    broker.poll.side_effect = lambda _timeout: broker.produce.call_args.kwargs["callback"](
+        kafka_error, SimpleNamespace(topic=lambda: "topic"),
+    )
+    monkeypatch.setattr(producer, "_get_producer", lambda: broker)
+    with pytest.raises(KafkaException):
+        producer._publish("topic", {"log": "heartbeat"})
