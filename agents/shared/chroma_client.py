@@ -22,6 +22,7 @@ from functools import lru_cache
 import chromadb
 from chromadb.config import Settings
 from chromadb.telemetry.product import ProductTelemetryClient, ProductTelemetryEvent
+from overrides import override
 
 from agents.shared.embedding import LOCAL_MODEL, get_embedding_function, get_model_name
 from config.settings import cfg
@@ -34,6 +35,7 @@ COLLECTION_ANALYST = "analyst_context"
 
 
 class DisabledTelemetry(ProductTelemetryClient):
+    @override
     def capture(self, event: ProductTelemetryEvent) -> None:
         """Discard analytics events for the ASOC client."""
 
