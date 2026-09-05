@@ -218,8 +218,6 @@ class SecBERTClassifier:
              "Initial Access", 0.80),
             (["uac bypass", "token impersonation", "runas", "sudo", "privilege escalat"],
              "Privilege Escalation", 0.82),
-            (["failed login", "wrong password", "account lockout", "authentication fail", "false positive", "benign", "ignore", "downgraded", "suppress"],
-             "Benign", 0.99),
         ]
 
         best_cat, best_score = "Benign", 0.40
