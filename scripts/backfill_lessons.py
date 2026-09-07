@@ -32,7 +32,7 @@ def backfill(days: int = 365):
 
     with get_session() as session:
         rows = session.execute(
-            select(Lesson).where(Lesson.created_at >= since)
+            select(Lesson).where(Lesson.created_at >= since, Lesson.is_active.is_(True))
         ).scalars().all()
 
     if not rows:
@@ -44,8 +44,10 @@ def backfill(days: int = 365):
 
     # Fetch all existing IDs in a single query to avoid N+1 queries in the loop
     all_ids = [row.lesson_id for row in rows]
-    existing = collection.get(ids=all_ids)
-    existing_ids = set(existing.get("ids", []))
+    existing_ids = set()
+    for start in range(0, len(all_ids), 500):
+        existing = collection.get(ids=all_ids[start:start + 500], include=[])
+        existing_ids.update(existing.get("ids", []))
 
     for row in rows:
         try:
@@ -68,10 +70,13 @@ def backfill(days: int = 365):
             logger.warning("Failed to backfill lesson %s: %s", row.lesson_id, exc)
 
     logger.info("Backfill complete: %d/%d lessons added to ChromaDB", success, len(rows))
+    return len(rows) - len(existing_ids) - success
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--days", type=int, default=365)
     args = parser.parse_args()
-    backfill(args.days)
+    if args.days < 1:
+        parser.error("--days must be positive")
+    raise SystemExit(bool(backfill(args.days)))
