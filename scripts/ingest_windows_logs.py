@@ -2,13 +2,11 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import re
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 
 import httpx
-
-from config.settings import cfg
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -22,7 +20,9 @@ def extract_ips(text: str) -> list[str]:
 
 def fetch_windows_logs(log_name: str = "System", limit: int = 1000) -> list[dict]:
     """Fetches Windows Event Logs using PowerShell."""
-    logger.info(f"Fetching up to {limit} {log_name} logs from Windows...")
+    if log_name not in {"System", "Application", "Security"} or limit < 1:
+        raise ValueError("Choose a supported Windows event log and a positive limit")
+    logger.info("Fetching up to %d %s logs from Windows", limit, log_name)
     cmd = [
         "powershell.exe",
         "-NoProfile",
@@ -69,11 +69,11 @@ async def send_log_to_asoc(client: httpx.AsyncClient, event: dict, api_key: str)
         "source": "windows_event_log",
     }
     
-    headers = {"X-API-Key": api_key}
+    headers = {"Authorization": f"ApiKey {api_key}"} if api_key else {}
     
     try:
         response = await client.post(
-            "http://localhost:8080/alerts",
+            "/alerts",
             json=payload,
             headers=headers,
             timeout=5.0
@@ -88,12 +88,14 @@ async def send_log_to_asoc(client: httpx.AsyncClient, event: dict, api_key: str)
         return False
 
 
-async def ingest_logs_concurrently(logs: list[dict], concurrency: int = 50, api_key: str = "dev-simulation-key"):
+async def ingest_logs_concurrently(
+    logs: list[dict], concurrency: int = 50, api_key: str = "", api_url: str = "http://localhost:8080",
+):
     """Sends logs concurrently to simulate pressure."""
     logger.info(f"Firing {len(logs)} logs at ASOC API with concurrency {concurrency}...")
     
     limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)
-    async with httpx.AsyncClient(limits=limits) as client:
+    async with httpx.AsyncClient(limits=limits, base_url=api_url) as client:
         tasks = [send_log_to_asoc(client, log, api_key) for log in logs]
         
         # Gather results in chunks to avoid overwhelming event loop
@@ -106,19 +108,12 @@ async def ingest_logs_concurrently(logs: list[dict], concurrency: int = 50, api_
             successes += sum(bool(r) for r in results)
             
         logger.info(f"Done! Successfully sent {successes}/{len(logs)} alerts via HTTP.")
+        return successes
 
 
 def ingest_logs_kafka(logs: list[dict]):
     """Sends logs directly to Kafka, bypassing the HTTP API completely."""
-    import uuid
-    from confluent_kafka import Producer
-    
-    logger.info(f"Producing {len(logs)} logs directly to Kafka (bypassing HTTP)...")
-    
-    producer = Producer({
-        'bootstrap.servers': 'localhost:9092',
-        'client.id': 'windows-ingest-script'
-    })
+    from data.kafka.producer import publish_alert
     
     success_count = 0
     for event in logs:
@@ -131,7 +126,7 @@ def ingest_logs_kafka(logs: list[dict]):
         user = event.get("UserId", {}).get("Value") if isinstance(event.get("UserId"), dict) else None
         
         payload = {
-            "raw_log": f"Windows Event ({event.get('LogName')} - ID: {event.get('Id')}): {message}",
+            "log": f"Windows Event ({event.get('LogName')} - ID: {event.get('Id')}): {message}",
             "src_ip": src_ip,
             "dst_ip": dst_ip,
             "user": user,
@@ -140,29 +135,23 @@ def ingest_logs_kafka(logs: list[dict]):
         }
         
         # Produce to the topic
-        producer.produce(
-            topic="security.raw_logs",
-            key=str(uuid.uuid4()).encode('utf-8'),
-            value=json.dumps(payload).encode('utf-8')
-        )
+        publish_alert(payload)
         success_count += 1
         
-        # Periodically poll to serve delivery reports
-        if success_count % 1000 == 0:
-            producer.poll(0)
-            
-    # Wait for all messages to be delivered
-    producer.flush()
     logger.info(f"Done! Successfully produced {success_count}/{len(logs)} alerts directly to Kafka.")
+    return success_count
 
 
 def main():
     parser = argparse.ArgumentParser(description="Ingest Windows Event Logs into ASOC for load testing")
     parser.add_argument("--limit", type=int, default=1000, help="Number of logs per category to fetch")
     parser.add_argument("--concurrency", type=int, default=50, help="Number of concurrent requests to make")
-    parser.add_argument("--api-key", type=str, default="dev-simulation-key", help="API Key for ASOC")
+    parser.add_argument("--api-key", default=os.getenv("ASOC_INGEST_API_KEY", ""), help="API key for ASOC")
+    parser.add_argument("--api-url", default="http://localhost:8080")
     parser.add_argument("--direct-kafka", action="store_true", help="Bypass HTTP API and write directly to Kafka")
     args = parser.parse_args()
+    if args.limit < 1 or args.concurrency < 1:
+        parser.error("--limit and --concurrency must be positive")
 
     all_logs = []
     # Fetch from System and Application (Security often requires admin privileges to read)
@@ -172,13 +161,14 @@ def main():
         
     if not all_logs:
         logger.error("No logs fetched. Exiting.")
-        return
+        return 1
         
     if args.direct_kafka:
-        ingest_logs_kafka(all_logs)
+        sent = ingest_logs_kafka(all_logs)
     else:
-        asyncio.run(ingest_logs_concurrently(all_logs, concurrency=args.concurrency, api_key=args.api_key))
+        sent = asyncio.run(ingest_logs_concurrently(all_logs, args.concurrency, args.api_key, args.api_url))
+    return int(sent != len(all_logs))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
