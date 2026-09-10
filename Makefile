@@ -1,8 +1,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # ASOC Makefile — Production Commands
 # ─────────────────────────────────────────────────────────────────────────────
-.PHONY: help dev prod test unit integration load seed migrate lint fmt typecheck \
-        docker-build topology-sync dlq-list clean
+.PHONY: help install dev test unit integration load seed migrate lint fmt typecheck \
+        docker-build topology-sync dlq-list clean benchmark
 
 PYTHON     = poetry run python
 PYTEST     = poetry run pytest
@@ -40,22 +40,13 @@ install:
 	poetry install --with dev
 
 dev: ## Start full local development stack
-	docker-compose up -d kafka postgres redis chromadb clickhouse prometheus grafana
-	@echo "Waiting for services to be healthy..."
-	@sleep 10
-	$(MAKE) migrate
-	$(MAKE) seed
-	@echo ""
-	@echo "Starting API (port 8080) and Worker in tmux..."
-	@echo "Or run manually in two terminals:"
-	@echo "  Terminal 1: ASOC_DEV_MODE=true poetry run uvicorn api.main:app --reload"
-	@echo "  Terminal 2: ASOC_DEV_MODE=true poetry run python -m data.kafka.consumer"
+	docker compose up -d --build --wait
 
 migrate: ## Apply all Alembic migrations
 	$(PYTHON) -m alembic upgrade head
 
 seed: ## Seed network topology and baseline lessons
-	$(PYTHON) scripts/seed_topology.py
+	docker compose exec asoc-api python -m scripts.seed_topology
 
 simulate: ## Send lateral movement attack through pipeline
 	$(PYTHON) scripts/simulate_attack.py --scenario lateral_movement
@@ -64,17 +55,20 @@ simulate-all: ## Run all attack scenarios
 	$(PYTHON) scripts/simulate_attack.py --scenario all
 
 unit: ## Fast unit tests (no infrastructure)
-	$(PYTEST) tests/unit/ -m "not integration" -v
+	$(PYTEST) tests/unit/ -o addopts="" -q
 
 integration: ## Integration tests (requires Docker stack)
-	ASOC_DEV_MODE=true $(PYTEST) tests/integration/ -v --timeout=60
+	ASOC_TEST_BASE_URL=$(API_URL) $(PYTEST) tests/integration/ -o addopts="" -q
 
 load: ## k6 load test (install k6 first: https://k6.io)
 	@which k6 > /dev/null || (echo "k6 not found. Install: https://k6.io/docs/get-started/installation/" && exit 1)
 	k6 run --env BASE_URL=$(API_URL) tests/load/load_test.js
 
 load-ga: ## k6 load test at GA target (10k RPS — needs cluster)
-	k6 run --env BASE_URL=$(API_URL) --env TARGET_RPS=10000 tests/load/load_test.js
+	k6 run --env BASE_URL=$(API_URL) --env TARGET_RPS=10000 --env PREALLOCATED_VUS=500 --env MAX_VUS=10000 tests/load/load_test.js
+
+benchmark: ## Measure the local development stack
+	CLICKHOUSE_USER=asoc CLICKHOUSE_PASSWORD=$${CLICKHOUSE_PASSWORD:-asoc_dev_password} $(PYTHON) -m scripts.benchmark_stack --api $(API_URL)
 
 test: unit integration ## Run all tests
 
@@ -106,11 +100,8 @@ circuit-breakers: ## Show circuit breaker states
 	curl -s $(API_URL)/admin/circuit-breakers \
 	  -H "Authorization: ApiKey dev-simulation-key" | python3 -m json.tool
 
-clean: ## Stop Docker services and remove volumes
-	docker-compose down -v
-	find . -type d -name __pycache__ | xargs rm -rf
-	find . -type d -name .pytest_cache | xargs rm -rf
-	find . -type d -name htmlcov | xargs rm -rf
+clean: ## Stop and remove development containers
+	docker compose down
 
 docker-build: ## Build Docker images
 	docker build --target api    -t asoc-api:1.2.0    .
