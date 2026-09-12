@@ -25,7 +25,8 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 API_BASE = os.getenv("ASOC_API_URL", "http://localhost:8080")
-AUTH_HEADER = {"Authorization": "ApiKey dev-simulation-key"}
+API_KEY = os.getenv("ASOC_INGEST_API_KEY", "")
+AUTH_HEADER = {"Authorization": f"ApiKey {API_KEY}"} if API_KEY else {}
 
 
 # ── Attack scenario definitions ───────────────────────────────────────────────
