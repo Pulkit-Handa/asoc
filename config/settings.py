@@ -169,7 +169,7 @@ class Settings(BaseSettings):
                 errors.append("ASOC_DEV_MODE must be false in production")
 
             jwt_secret = self.jwt_secret.get_secret_value()
-            if len(jwt_secret.encode()) < 32 or jwt_secret.startswith("CHANGE_ME"):
+            if len(jwt_secret.encode()) < 32 or jwt_secret.startswith(("CHANGE_ME", "GENERATE_WITH")):
                 errors.append("JWT_SECRET must contain at least 32 bytes and be changed in production")
 
             if self.llm_provider == LLMProvider.ANTHROPIC and not self.anthropic_api_key:
