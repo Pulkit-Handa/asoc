@@ -38,3 +38,9 @@ async def test_sse_uses_last_event_id_for_reconnection(monkeypatch):
     assert len(events) == 1
     assert "event: done" in events[0]
     connection.xread.assert_awaited_once_with({"asoc:events:a": "5-0"}, block=5000, count=20)
+
+
+async def test_stream_rejects_invalid_cursor():
+    with pytest.raises(HTTPException) as error:
+        await stream.stream_alert("a", last_event_id="invalid")
+    assert error.value.status_code == 400
