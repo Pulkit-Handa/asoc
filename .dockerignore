@@ -9,3 +9,4 @@ dashboard/build
 chroma_data
 htmlcov
 .coverage
+*.log
