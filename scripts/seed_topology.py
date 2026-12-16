@@ -17,7 +17,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import networkx as nx
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 
@@ -141,6 +140,7 @@ def seed_lessons():
     collection = get_lessons_collection()
     logger.info("Seeding %d baseline MITRE lessons into ChromaDB...", len(MITRE_BASELINE_LESSONS))
 
+    failures = 0
     for lesson in MITRE_BASELINE_LESSONS:
         lesson_id = f"baseline_{lesson['mitre']}"
         try:
@@ -157,26 +157,23 @@ def seed_lessons():
             logger.info("  ✓ %s — %s", lesson["category"], lesson["mitre"])
         except Exception as exc:
             logger.warning("  ✗ Failed to seed lesson: %s", exc)
+            failures += 1
 
     total = collection.count()
     logger.info("ChromaDB now contains %d lessons", total)
+    if failures:
+        raise RuntimeError(f"{failures} baseline lessons could not be stored")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logger.info("=" * 50)
     logger.info("ASOC Seed Script")
     logger.info("=" * 50)
 
-    try:
-        seed_topology()
-        logger.info("✓ Network topology seeded into Redis")
-    except Exception as exc:
-        logger.error("✗ Topology seed failed: %s", exc)
-
-    try:
-        seed_lessons()
-        logger.info("✓ Baseline lessons seeded into ChromaDB")
-    except Exception as exc:
-        logger.error("✗ Lessons seed failed: %s", exc)
+    seed_topology()
+    logger.info("✓ Network topology seeded into Redis")
+    seed_lessons()
+    logger.info("✓ Baseline lessons seeded into ChromaDB")
 
     logger.info("Seed complete. Run `make simulate` to test the full pipeline.")
