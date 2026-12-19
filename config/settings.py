@@ -143,6 +143,7 @@ class Settings(BaseSettings):
     # ── Topology sync ─────────────────────────────────────────────────────────
     topology_sync_interval_sec: int = Field(3600, description="How often to refresh network topology")
     topology_source: str = Field("static", description="static | aws | nmap | qualys")
+    topology_aws_region: Optional[str] = Field(None, description="Override the AWS SDK region for inventory")
 
     # ── Observability ─────────────────────────────────────────────────────────
     otel_endpoint: str    = Field("", description="OpenTelemetry collector endpoint (gRPC)")

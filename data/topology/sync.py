@@ -118,9 +118,10 @@ def _fetch_aws() -> nx.Graph:
     logger.info("Fetching topology from AWS EC2 + Security Groups...")
     G = nx.Graph()
 
-    ec2 = boto3.client("ec2", region_name=cfg.topology_source)
+    ec2 = boto3.client("ec2", region_name=cfg.topology_aws_region)
 
-    # Fetch all running EC2 instances
+    sg_to_instances: dict[str, list[str]] = {}
+    # Fetch all running EC2 instances and index their group memberships.
     paginator = ec2.get_paginator("describe_instances")
     for page in paginator.paginate(Filters=[{"Name": "instance-state-name", "Values": ["running"]}]):
         for reservation in page["Reservations"]:
@@ -131,18 +132,15 @@ def _fetch_aws() -> nx.Graph:
                 role        = tags.get("Role", "ec2_instance")
                 crown_jewel = tags.get("Crown_Jewel", "false").lower() == "true"
 
-                G.add_node(instance_id, segment=segment, role=role, crown_jewel=crown_jewel)
+                G.add_node(
+                    instance_id, segment=segment, role=role, crown_jewel=crown_jewel,
+                    ip=instance.get("PrivateIpAddress"),
+                )
+                for group in instance.get("SecurityGroups", []):
+                    sg_to_instances.setdefault(group["GroupId"], []).append(instance_id)
 
     # Fetch security group rules to build edges
     sgs = ec2.describe_security_groups()["SecurityGroups"]
-    sg_to_instances: dict[str, list[str]] = {}
-
-    for instance_id in G.nodes():
-        r = ec2.describe_instances(InstanceIds=[instance_id])
-        sg_ids = [sg["GroupId"] for sg in r["Reservations"][0]["Instances"][0].get("SecurityGroups", [])]
-        for sg_id in sg_ids:
-            sg_to_instances.setdefault(sg_id, []).append(instance_id)
-
     for sg in sgs:
         for rule in sg.get("IpPermissions", []):
             source_instances = sg_to_instances.get(sg["GroupId"], [])
