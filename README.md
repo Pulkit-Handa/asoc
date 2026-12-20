@@ -36,4 +36,3 @@ poetry run pytest tests/integration -o addopts="" -q
 ```
 
 See [the benchmark report](BENCHMARKS.md) for reproducing the local benchmark and load tests, and [the architecture guide](ARCHITECTURE_AND_ANALYSIS.md) for configuration and operational limits.
-

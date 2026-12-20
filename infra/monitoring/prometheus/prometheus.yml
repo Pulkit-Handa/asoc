@@ -18,4 +18,3 @@ scrape_configs:
   - job_name: "clickhouse"
     static_configs:
       - targets: ["clickhouse:9363"]
-

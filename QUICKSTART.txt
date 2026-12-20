@@ -18,4 +18,3 @@ ASOC local quickstart
    docker compose down
 
 The development stack binds its published ports to the loopback interface.
-

@@ -32,4 +32,3 @@ Compose binds published ports to the loopback interface and defaults to local te
 The drift monitor compares a recent seven-day confidence distribution with the preceding reference window. It requires 50 recent and 100 reference observations before publishing PSI. A configured gateway can receive PSI. A configured external pipeline can receive a fine-tuning notification when the drift threshold is exceeded.
 
 The benchmark results describe one local machine and synthetic input. Provider-specific model quality, production threat-detection rates, long-running load, and Kubernetes behavior require separate validation.
-

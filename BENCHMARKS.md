@@ -35,4 +35,3 @@ k6 run -e TARGET_RPS=5 -e DURATION=15s tests/load/load_test.js
 ```
 
 These timings describe the local test configuration. The 10,000-alert-per-second target, sustained soak behavior, model accuracy, and production infrastructure performance remain unmeasured.
-
