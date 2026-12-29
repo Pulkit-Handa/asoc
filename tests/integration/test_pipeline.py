@@ -55,6 +55,14 @@ async def client():
         yield c
 
 
+async def test_readiness_reaches_each_store(client: AsyncClient):
+    response = await client.get("/health/ready")
+    assert response.status_code == 200, response.text
+    assert response.json()["checks"] == {
+        "postgres": "ok", "redis": "ok", "chromadb": "ok", "clickhouse": "ok", "kafka": "ok",
+    }
+
+
 async def read_activity(client: AsyncClient, stream_url: str) -> list[str]:
     event_types = []
     async with client.stream("GET", stream_url, headers=HEADERS) as response:
@@ -67,6 +75,32 @@ async def read_activity(client: AsyncClient, stream_url: str) -> list[str]:
                     break
     assert event_types[-1:] == ["done"], event_types
     return event_types
+
+
+async def test_worker_runs_all_forensic_nodes_in_process(client: AsyncClient):
+    if os.getenv("ASOC_TEST_BASE_URL"):
+        pytest.skip("Worker instrumentation runs with local application settings")
+
+    from uuid import uuid4
+    from data.kafka.consumer import _process_with_retry
+
+    alert_id = f"test_{uuid4().hex}"
+    await _process_with_retry(
+        {
+            "log": "Synthetic SMB share event",
+            "src_ip": "192.0.2.11",
+            "dst_ip": "192.0.2.12",
+            "host_id": "app-01",
+            "alert_id": alert_id,
+        },
+        "test.integration", 0, 0,
+    )
+    activity = await read_activity(client, f"/stream/{alert_id}")
+    assert activity.count("agent_step") >= 4
+
+    response = await client.get(f"/alerts/{alert_id}")
+    assert response.status_code == 200
+    assert response.json()["processing_time_ms"] is not None
 
 
 # ── Health ────────────────────────────────────────────────────────────────────
