@@ -1,0 +1,139 @@
+{
+  "recorded_at": "2026-12-31T12:47:34.409956+00:00",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "mode": "sequential, one warmup per operation",
+  "results": {
+    "api_liveness": {
+      "samples": 15,
+      "median_ms": 9.727,
+      "p95_ms": 17.933,
+      "operations_per_second": 87.6
+    },
+    "api_readiness": {
+      "samples": 15,
+      "median_ms": 86.109,
+      "p95_ms": 105.189,
+      "operations_per_second": 12.69
+    },
+    "api_incident_list": {
+      "samples": 15,
+      "median_ms": 59.664,
+      "p95_ms": 337.114,
+      "operations_per_second": 11.76
+    },
+    "chromadb_heartbeat": {
+      "samples": 15,
+      "median_ms": 4.656,
+      "p95_ms": 83.845,
+      "operations_per_second": 96.93
+    },
+    "chromadb_lesson_search": {
+      "samples": 15,
+      "median_ms": 75.852,
+      "p95_ms": 176.34,
+      "operations_per_second": 11.91
+    },
+    "clickhouse_event_query": {
+      "samples": 15,
+      "median_ms": 19.376,
+      "p95_ms": 33.572,
+      "operations_per_second": 45.57
+    },
+    "dashboard_html": {
+      "samples": 15,
+      "median_ms": 3.744,
+      "p95_ms": 6.827,
+      "operations_per_second": 251.39
+    },
+    "grafana_health": {
+      "samples": 15,
+      "median_ms": 4.105,
+      "p95_ms": 7.062,
+      "operations_per_second": 234.46
+    },
+    "kafka_metadata": {
+      "samples": 15,
+      "median_ms": 3.778,
+      "p95_ms": 14.823,
+      "operations_per_second": 202.42
+    },
+    "postgres_incident_query": {
+      "samples": 15,
+      "median_ms": 7.765,
+      "p95_ms": 8.94,
+      "operations_per_second": 129.45
+    },
+    "prometheus_query": {
+      "samples": 15,
+      "median_ms": 15.16,
+      "p95_ms": 33.308,
+      "operations_per_second": 61.97
+    },
+    "redis_ping": {
+      "samples": 15,
+      "median_ms": 1.7,
+      "p95_ms": 2.063,
+      "operations_per_second": 592.53
+    },
+    "worker_end_to_end": {
+      "samples": 8,
+      "median_ms": 1140.14,
+      "p95_ms": 1230.346,
+      "operations_per_second": 0.87
+    },
+    "worker_forensic_path": {
+      "samples": 8,
+      "median_ms": 1304.423,
+      "p95_ms": 1908.536,
+      "operations_per_second": 0.73
+    },
+    "zookeeper_tcp_connection": {
+      "samples": 15,
+      "median_ms": 0.686,
+      "p95_ms": 15.404,
+      "operations_per_second": 191.58
+    },
+    "blast_radius_snapshot": {
+      "samples": 15,
+      "median_ms": 0.038,
+      "p95_ms": 0.15,
+      "operations_per_second": 19218.45
+    },
+    "cef_normalizer": {
+      "samples": 15,
+      "median_ms": 0.019,
+      "p95_ms": 0.037,
+      "operations_per_second": 46353.5
+    },
+    "syslog_normalizer": {
+      "samples": 15,
+      "median_ms": 0.01,
+      "p95_ms": 0.018,
+      "operations_per_second": 87616.75
+    },
+    "windows_event_normalizer": {
+      "samples": 15,
+      "median_ms": 0.004,
+      "p95_ms": 0.013,
+      "operations_per_second": 164113.79
+    },
+    "heuristic_classifier": {
+      "samples": 15,
+      "median_ms": 0.009,
+      "p95_ms": 0.02,
+      "operations_per_second": 95177.64
+    },
+    "lexical_embedding": {
+      "samples": 15,
+      "median_ms": 0.922,
+      "p95_ms": 1.309,
+      "operations_per_second": 1080.36
+    },
+    "drift_psi": {
+      "samples": 15,
+      "median_ms": 0.797,
+      "p95_ms": 1.19,
+      "operations_per_second": 1214.19
+    }
+  }
+}

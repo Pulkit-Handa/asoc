@@ -21,6 +21,22 @@ Measured December 31, 2026 on a Windows host running Docker Desktop and the loca
 
 The sequential worker probe sends a synthetic heartbeat and measures the full API-to-worker path, including Kafka acknowledgement, Redis activity, and reading the persisted decision. It takes the low-confidence escalation path. Component probes measure the operation shown, such as an HTTP health read or a TCP connection.
 
+## Forensic path and local processing
+
+A second run measured the same services with 15 samples per probe and eight samples per worker path. The forensic fixture traversed Triage, Forensics, Blast Radius, and Decision before the incident read. [Raw results](benchmarks/local-compose.json)
+
+| Operation | Median | p95 |
+| --- | ---: | ---: |
+| Low-confidence worker path | 1,140.14 ms | 1,230.35 ms |
+| Full forensic worker path | 1,304.42 ms | 1,908.54 ms |
+| Blast radius on example topology | 0.038 ms | 0.150 ms |
+| CEF normalization | 0.019 ms | 0.037 ms |
+| Syslog normalization | 0.010 ms | 0.018 ms |
+| Windows event normalization | 0.004 ms | 0.013 ms |
+| Heuristic classification | 0.009 ms | 0.020 ms |
+| Lexical embedding | 0.922 ms | 1.309 ms |
+| PSI drift calculation | 0.797 ms | 1.190 ms |
+
 ## Mixed load
 
 A 15-second run at five iterations per second completed all 75 iterations. It accepted 45 alerts, checked 11 completed streams, and recorded zero HTTP failures, dropped iterations, or failed checks. Alert submission p95 was 42.19 ms and sampled pipeline p95 was 1.25 seconds.
