@@ -298,14 +298,10 @@ async def test_create_analyst_lesson(client: AsyncClient):
 # ── Rate Limiter ──────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_rate_limit_enforcement(client: AsyncClient):
-    """
-    This test only meaningful if Redis is running with a low limit.
-    In normal test runs it just confirms the endpoint doesn't error.
-    """
-    for _ in range(3):
-        resp = await client.get("/health")
-        assert resp.status_code in (200, 429)
+async def test_topology_status_is_available_to_operator(client: AsyncClient):
+    response = await client.get("/admin/topology/status", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["nodes"] > 0
 
 
 # ── Correlation ID ────────────────────────────────────────────────────────────
