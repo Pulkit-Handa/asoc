@@ -2,7 +2,7 @@
 # ASOC Makefile — Production Commands
 # ─────────────────────────────────────────────────────────────────────────────
 .PHONY: help install dev test unit integration load seed migrate lint fmt typecheck \
-        docker-build topology-sync dlq-list clean benchmark
+        docker-build topology-sync dlq-list clean benchmark ready dashboard-build
 
 PYTHON     = poetry run python
 PYTEST     = poetry run pytest
@@ -24,6 +24,8 @@ help:
 	@echo "    make unit           Unit tests (no Docker required)"
 	@echo "    make integration    Integration tests (requires running stack)"
 	@echo "    make load           k6 load test against local stack"
+	@echo "    make ready          Check API and data dependency readiness"
+	@echo "    make dashboard-build Build the dashboard for production"
 	@echo "    make test           All tests"
 	@echo "    make coverage       HTML coverage report"
 	@echo ""
@@ -71,6 +73,12 @@ load-ga: ## k6 load test at GA target (10k RPS — needs cluster)
 
 benchmark: ## Measure the local development stack
 	CLICKHOUSE_USER=asoc CLICKHOUSE_PASSWORD=$${CLICKHOUSE_PASSWORD:-asoc_dev_password} $(PYTHON) -m scripts.benchmark_stack --api $(API_URL)
+
+ready: ## Check API and data dependency readiness
+	curl -fsS $(API_URL)/health/ready
+
+dashboard-build: ## Install locked dashboard dependencies and build production assets
+	cd dashboard && npm ci && npm run build
 
 test: unit integration ## Run all tests
 
