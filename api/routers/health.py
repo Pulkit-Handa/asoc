@@ -6,12 +6,19 @@ Returns 200 if all critical services are reachable, 503 otherwise.
 """
 import logging
 from datetime import datetime, timezone
+from functools import lru_cache
 
+from confluent_kafka.admin import AdminClient
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+@lru_cache(maxsize=1)
+def kafka_admin(bootstrap: str) -> AdminClient:
+    return AdminClient({"bootstrap.servers": bootstrap})
 
 
 @router.get("/health")
@@ -74,10 +81,9 @@ def readiness():
         all_ok = False
 
     try:
-        from confluent_kafka.admin import AdminClient
         from config.settings import cfg
         from data.kafka.producer import RAW_LOGS_TOPIC
-        metadata = AdminClient({"bootstrap.servers": cfg.kafka_bootstrap}).list_topics(timeout=3)
+        metadata = kafka_admin(cfg.kafka_bootstrap).list_topics(timeout=5)
         topic = metadata.topics.get(RAW_LOGS_TOPIC)
         if topic is None or topic.error:
             raise RuntimeError("Raw alerts topic unavailable")
