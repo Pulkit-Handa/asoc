@@ -10,16 +10,19 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from api.routers.auth import require_role
+from data.postgres.models import UserRole
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 class LessonCreate(BaseModel):
-    text:        str
-    category:    str
+    text:        str = Field(min_length=1, max_length=16384)
+    category:    str = Field(min_length=1, max_length=128)
     analyst_id:  str = "analyst"
     alert_id:    Optional[str] = None
 
@@ -35,7 +38,7 @@ class LessonOut(BaseModel):
 @router.get("", response_model=list[LessonOut])
 def list_lessons(
     category: Optional[str] = Query(None, description="Filter by MITRE tactic category"),
-    limit:    int            = Query(50, le=200),
+    limit:    int            = Query(50, ge=1, le=200),
 ):
     """List lessons stored in ChromaDB, optionally filtered by category."""
     try:
@@ -66,13 +69,13 @@ def list_lessons(
 
     except Exception as exc:
         logger.error("Failed to list lessons: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=503, detail="Lesson store unavailable") from None
 
 
 @router.get("/search", response_model=list[LessonOut])
 def search_lessons(
-    q:          str = Query(..., description="Natural language search query"),
-    n_results:  int = Query(5, le=20),
+    q:          str = Query(..., min_length=1, max_length=2048, description="Natural language search query"),
+    n_results:  int = Query(5, ge=1, le=20),
     category:   Optional[str] = Query(None),
 ):
     """
@@ -109,11 +112,14 @@ def search_lessons(
 
     except Exception as exc:
         logger.error("Lesson search failed: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=503, detail="Lesson search unavailable") from None
 
 
 @router.post("", status_code=201)
-def create_lesson(payload: LessonCreate):
+def create_lesson(
+    payload: LessonCreate,
+    analyst: dict = Depends(require_role(UserRole.ANALYST, UserRole.SOC_MANAGER, UserRole.ADMIN)),
+):
     """
     Analyst manually adds a lesson to the vector store.
     These are immediately available to the Triage Agent on the next alert.
@@ -130,28 +136,29 @@ def create_lesson(payload: LessonCreate):
             metadatas=[{
                 "category":   payload.category,
                 "source":     "analyst",
-                "analyst_id": payload.analyst_id,
+                "analyst_id": analyst["username"],
                 "alert_id":   payload.alert_id or "",
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }],
             ids=[lesson_id],
         )
 
-        logger.info("Analyst lesson created: %s by %s", lesson_id, payload.analyst_id)
+        logger.info("Analyst lesson created: %s by %s", lesson_id, analyst["username"])
         return {"lesson_id": lesson_id, "status": "stored"}
 
     except Exception as exc:
         logger.error("Failed to create lesson: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=503, detail="Lesson store unavailable") from None
 
 
 @router.delete("/{lesson_id}", status_code=204)
-def delete_lesson(lesson_id: str):
+def delete_lesson(lesson_id: str, _user: dict = Depends(require_role(UserRole.ADMIN))):
     """Remove a lesson from ChromaDB. Use with caution — this is permanent."""
     try:
         from agents.shared.chroma_client import get_lessons_collection
         collection = get_lessons_collection()
         collection.delete(ids=[lesson_id])
         logger.warning("Lesson deleted: %s", lesson_id)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    except Exception:
+        logger.exception("Failed to delete lesson %s", lesson_id)
+        raise HTTPException(status_code=503, detail="Lesson store unavailable") from None

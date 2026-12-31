@@ -29,6 +29,7 @@ from typing import Callable
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from agents.shared.telemetry import get_correlation_id
 
@@ -41,7 +42,7 @@ _SKIP_PATHS = frozenset({
 
 # Paths that modify security data — always audit regardless of status
 _HIGH_VALUE_PATHS = frozenset({
-    "/alerts", "/incidents", "/lessons", "/auth",
+    "/alerts", "/incidents", "/lessons", "/auth", "/admin", "/reviews",
 })
 
 
@@ -83,7 +84,8 @@ class AuditMiddleware(BaseHTTPMiddleware):
             is_sensitive = any(request.url.path.startswith(p) for p in _HIGH_VALUE_PATHS)
 
             if is_mutating or is_sensitive:
-                _write_audit_record_async(
+                await run_in_threadpool(
+                    _write_audit_record,
                     user_id=str(user_id),
                     action=f"{request.method} {request.url.path}",
                     resource=request.url.path,
@@ -94,7 +96,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
                 )
 
 
-def _write_audit_record_async(
+def _write_audit_record(
     user_id: str,
     action: str,
     resource: str,
@@ -104,8 +106,7 @@ def _write_audit_record_async(
     correlation_id: str,
 ) -> None:
     """
-    Fire-and-forget audit record write.
-    Uses a try/except so audit failures never block the response.
+    Store an audit record from the thread pool.
     """
     try:
         from datetime import datetime, timezone
@@ -115,12 +116,12 @@ def _write_audit_record_async(
         with get_session() as session:
             session.add(AuditLog(
                 user_id=user_id,
-                action=action,
-                resource=resource,
+                action=action[:256],
+                resource=resource[:256],
                 client_ip=client_ip,
                 status_code=status_code,
                 response_ms=response_ms,
-                correlation_id=correlation_id,
+                correlation_id=correlation_id[:64],
                 created_at=datetime.now(timezone.utc),
             ))
     except Exception as exc:

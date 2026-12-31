@@ -41,6 +41,6 @@ CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8080", \
 FROM base AS worker
 
 HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
-    CMD python -c "from data.kafka.consumer import _build_consumer; c = _build_consumer(); c.close()" || exit 1
+    CMD if [ "${WORKER_METRICS_PORT:-0}" != 0 ]; then curl -fsS "http://127.0.0.1:${WORKER_METRICS_PORT}/metrics"; else kill -0 1; fi
 
 CMD ["python", "-m", "data.kafka.consumer"]

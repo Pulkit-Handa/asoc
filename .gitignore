@@ -49,6 +49,8 @@ logs/
 
 # Node modules (dashboard)
 dashboard/node_modules/
+dashboard/build/
+.npm-cache/
 
 # OS files
 .DS_Store

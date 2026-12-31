@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from secrets import compare_digest
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+import bcrypt
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -38,23 +40,17 @@ from data.postgres.session import get_db
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
-
-# ── In-memory user store (replace with LDAP/Okta for production) ─────────────
-# Passwords are bcrypt-hashed. Generate: python -c "from passlib.hash import bcrypt; print(bcrypt.hash('yourpassword'))"
+# Built-in accounts are accessible through the development password only in dev mode.
 _USERS: dict[str, dict] = {
     "admin": {
-        "password_hash": "$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewY7gDobWQHiJA2y",  # "admin"
         "role": UserRole.ADMIN,
         "display_name": "ASOC Administrator",
     },
     "analyst1": {
-        "password_hash": "$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewY7gDobWQHiJA2y",  # "admin"
         "role": UserRole.ANALYST,
         "display_name": "Tier-1 Analyst",
     },
     "soc_manager": {
-        "password_hash": "$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewY7gDobWQHiJA2y",  # "admin"
         "role": UserRole.SOC_MANAGER,
         "display_name": "SOC Manager",
     },
@@ -113,19 +109,21 @@ def _authenticate(username: str, password: str) -> dict | None:
     user = _USERS.get(username)
     if not user:
         return None
-    try:
-        from passlib.hash import bcrypt
-        if bcrypt.verify(password, user["password_hash"]):
-            return {**user, "username": username}
-    except Exception:
-        pass
-    return None
+    encoded = password.encode()
+    if username == "admin" and cfg.asoc_admin_password_hash:
+        try:
+            verified = bcrypt.checkpw(encoded, cfg.asoc_admin_password_hash.get_secret_value().encode())
+        except ValueError:
+            return None
+    else:
+        verified = cfg.asoc_dev_mode and compare_digest(encoded, b"admin")
+    return {**user, "username": username} if verified else None
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @router.post("/login", response_model=TokenResponse)
-async def login(
+def login(
     form: Annotated[OAuth2PasswordRequestForm, Depends()],
     db: Session = Depends(get_db),
 ):
@@ -162,7 +160,7 @@ async def login(
 
 
 @router.post("/refresh", response_model=TokenResponse)
-async def refresh(payload: RefreshRequest, db: Session = Depends(get_db)):
+def refresh(payload: RefreshRequest, db: Session = Depends(get_db)):
     try:
         claims = jwt.decode(
             payload.refresh_token,
@@ -200,7 +198,7 @@ async def refresh(payload: RefreshRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/logout", status_code=200)
-async def logout(payload: RefreshRequest, db: Session = Depends(get_db)):
+def logout(payload: RefreshRequest, db: Session = Depends(get_db)):
     token_hash = _hash_token(payload.refresh_token)
     stored = db.execute(
         select(RefreshToken).where(RefreshToken.token_hash == token_hash)
@@ -215,45 +213,25 @@ async def logout(payload: RefreshRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserProfile)
-async def get_profile(token: str = Depends(oauth2_scheme)):
-    if not token:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    try:
-        claims = jwt.decode(
-            token,
-            cfg.jwt_secret.get_secret_value(),
-            algorithms=[cfg.jwt_algorithm],
-        )
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid token")
-
-    username = claims.get("sub", "")
-    user     = _USERS.get(username, {})
+async def get_profile(request: Request):
+    principal = get_current_user(request)
+    username = principal["username"]
+    user = _USERS.get(username, {})
     return UserProfile(
         username=username,
-        role=claims.get("role", "ANALYST"),
+        role=principal["role"],
         display_name=user.get("display_name", username),
     )
 
 
 # ── Dependency: get current user from token ───────────────────────────────────
 
-def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
+def get_current_user(request: Request) -> dict:
     """FastAPI dependency — inject into any route that needs the current user."""
-    if not token:
-        if cfg.asoc_dev_mode:
-            return {"username": "dev_user", "role": UserRole.ADMIN}
+    principal = getattr(request.state, "principal", None)
+    if principal is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
-
-    try:
-        claims = jwt.decode(
-            token,
-            cfg.jwt_secret.get_secret_value(),
-            algorithms=[cfg.jwt_algorithm],
-        )
-        return {"username": claims["sub"], "role": claims.get("role", "ANALYST")}
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    return principal
 
 
 def require_role(*roles: UserRole):

@@ -28,13 +28,17 @@ For best lesson quality: use anthropic.
 import logging
 import os
 from functools import lru_cache
+from dotenv import load_dotenv
+
+load_dotenv()
+from config.settings import cfg
 
 logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
 def get_llm():
-    provider = os.getenv("LLM_PROVIDER", "anthropic").lower()
+    provider = cfg.llm_provider.value.lower()
     logger.info("LLM provider: %s", provider)
 
     # ── Anthropic (paid, best quality) ───────────────────────────────────────
@@ -107,7 +111,22 @@ def get_llm():
         )
         return ChatHuggingFace(llm=llm)
 
+    # ── Gemini ───────────────────────────────────────────────────────────────
+    if provider == "gemini":
+        try:
+            from langchain_google_genai import ChatGoogleGenerativeAI
+        except ImportError:
+            raise ImportError(
+                "langchain-google-genai is not installed. Run: poetry add langchain-google-genai"
+            )
+        return ChatGoogleGenerativeAI(
+            model=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
+            api_key=os.getenv("GOOGLE_API_KEY"),
+            max_output_tokens=1024,
+            temperature=0.1,
+        )
+
     raise ValueError(
         f"Unknown LLM_PROVIDER: {provider!r}. "
-        f"Valid options: anthropic, openai, ollama, huggingface"
+        f"Valid options: anthropic, openai, ollama, huggingface, gemini"
     )

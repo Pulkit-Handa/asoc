@@ -18,7 +18,7 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import (
-    Boolean, DateTime, Enum as SAEnum, Float, Index, Integer,
+    Boolean, DateTime, Enum as SAEnum, Float, Index, Integer, JSON,
     String, Text, func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -108,6 +108,17 @@ class Lesson(Base):
     created_at:  Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
     created_by:  Mapped[str | None] = mapped_column(String(128), nullable=True)
     is_active:   Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class FailedAlert(Base):
+    """Replayable payload of an alert that could not complete processing."""
+
+    __tablename__ = "failed_alerts"
+
+    alert_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    error: Mapped[str] = mapped_column(Text, nullable=False)
+    failed_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 
 
 class LessonReview(Base):

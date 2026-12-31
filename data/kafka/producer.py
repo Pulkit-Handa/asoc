@@ -9,15 +9,17 @@ Used by:
 """
 import json
 import logging
-import os
+import threading
+import time
 from functools import lru_cache
 from typing import Any, Dict
 
 from confluent_kafka import Producer, KafkaException
 
+from config.settings import cfg
+
 logger = logging.getLogger(__name__)
 
-KAFKA_BOOTSTRAP    = os.getenv("KAFKA_BOOTSTRAP", "localhost:9092")
 RAW_LOGS_TOPIC     = "security.raw_logs"
 DECISIONS_TOPIC    = "security.decisions"
 LESSONS_TOPIC      = "security.lessons"
@@ -27,8 +29,10 @@ THREAT_INTEL_TOPIC = "security.threat_intel"
 @lru_cache(maxsize=1)
 def _get_producer() -> Producer:
     return Producer({
-        "bootstrap.servers":    KAFKA_BOOTSTRAP,
+        "bootstrap.servers":    cfg.kafka_bootstrap,
         "acks":                 "all",           # Wait for all replicas
+        "enable.idempotence":   True,
+        "message.timeout.ms":   5000,
         "retries":              5,
         "retry.backoff.ms":     200,
         "linger.ms":            5,               # Micro-batching
@@ -47,7 +51,7 @@ def _delivery_callback(err, msg):
 
 def publish_alert(alert: Dict[str, Any], key: str | None = None) -> None:
     """Publish a raw alert to the security.raw_logs topic."""
-    _publish(RAW_LOGS_TOPIC, alert, key=key or alert.get("host_id", ""))
+    _publish(RAW_LOGS_TOPIC, alert, key=key or alert.get("host_id") or alert.get("alert_id"))
 
 
 def publish_decision(decision: Dict[str, Any]) -> None:
@@ -60,21 +64,34 @@ def publish_lesson(lesson: Dict[str, Any]) -> None:
     _publish(LESSONS_TOPIC, lesson, key=lesson.get("category", ""))
 
 
-def _publish(topic: str, payload: Dict[str, Any], key: str = "") -> None:
+def _publish(topic: str, payload: Dict[str, Any], key: str | None = "") -> None:
     producer = _get_producer()
-    try:
-        producer.produce(
-            topic=topic,
-            key=key.encode("utf-8"),
-            value=json.dumps(payload).encode("utf-8"),
-            callback=_delivery_callback,
-        )
-        producer.poll(0)   # Trigger delivery callbacks without blocking
-    except KafkaException as exc:
-        logger.error("Failed to publish to %s: %s", topic, exc)
-        raise
+    delivered = threading.Event()
+    delivery_error = None
+
+    def on_delivery(error, message):
+        nonlocal delivery_error
+        delivery_error = error
+        delivered.set()
+        _delivery_callback(error, message)
+
+    producer.produce(
+        topic=topic,
+        key=str(key).encode("utf-8") if key else None,
+        value=json.dumps(payload).encode("utf-8"),
+        callback=on_delivery,
+    )
+    deadline = time.monotonic() + 6
+    while not delivered.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Kafka did not confirm delivery to {topic}")
+        producer.poll(min(remaining, 0.1))
+    if delivery_error is not None:
+        raise KafkaException(delivery_error)
 
 
 def flush(timeout: float = 5.0) -> None:
     """Flush all pending messages. Call at shutdown."""
-    _get_producer().flush(timeout=timeout)
+    if _get_producer.cache_info().currsize:
+        _get_producer().flush(timeout=timeout)

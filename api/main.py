@@ -51,15 +51,6 @@ async def lifespan(app: FastAPI):
     init_db()
     logger.info("PostgreSQL: tables ready")
 
-    # Warm up embedding model (downloads on first run, cached after)
-    from agents.shared.embedding import warm_up as embedding_warm_up
-    embedding_warm_up()
-
-    # Warm up SecBERT
-    from agents.triage.models import SecBERTClassifier
-    SecBERTClassifier()
-    logger.info("SecBERT: classifier ready")
-
     # Initialise ClickHouse schema
     try:
         from agents.forensics.clickhouse_client import init_schema
@@ -102,14 +93,14 @@ app = FastAPI(
 )
 
 # ── Middleware (order matters — outermost runs first on request, last on response) ──
-app.add_middleware(CorrelationMiddleware)
-app.add_middleware(AuditMiddleware)
-app.add_middleware(JWTAuthMiddleware)
 app.add_middleware(
     RateLimitMiddleware,
     max_requests=cfg.rate_limit_requests,
     window_seconds=cfg.rate_limit_window_sec,
 )
+app.add_middleware(JWTAuthMiddleware)
+app.add_middleware(AuditMiddleware)
+app.add_middleware(CorrelationMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cfg.cors_origins_list,
@@ -133,3 +124,4 @@ app.include_router(incidents.router,  prefix="/incidents", tags=["Incidents"])
 app.include_router(lessons.router,    prefix="/lessons",   tags=["Lessons"])
 app.include_router(reviews.router,    prefix="/reviews",   tags=["Lesson Reviews"])
 app.include_router(stream.router,     prefix="/stream",    tags=["Stream"])
+app.include_router(admin.router,      prefix="/admin",     tags=["Admin"])

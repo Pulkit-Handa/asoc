@@ -65,7 +65,7 @@ def list_dlq(
 
 
 @router.post("/dlq/{alert_id}/replay", status_code=202)
-async def replay_dlq_alert(
+def replay_dlq_alert(
     alert_id: str,
     db: Session = Depends(get_db),
     user: dict = Depends(_require_admin),
@@ -74,35 +74,30 @@ async def replay_dlq_alert(
     Reprocess a failed alert. Sends it back through the full LangGraph pipeline.
     The incident record is reset so the new result overwrites the PROCESSING_FAILED stub.
     """
+    from confluent_kafka import KafkaException
     from data.kafka.producer import publish_alert
-    from data.postgres.models import Incident, IncidentStatus
+    from data.postgres.models import FailedAlert, Incident
 
     row = db.execute(
-        select(Incident).where(Incident.alert_id == alert_id)
+        select(Incident).where(
+            Incident.alert_id == alert_id,
+            Incident.threat_category == "PROCESSING_FAILED",
+        ).with_for_update()
     ).scalar_one_or_none()
 
-    if not row:
+    failed = db.get(FailedAlert, alert_id)
+    if not row or not failed:
         raise HTTPException(
             status_code=404, detail=f"Alert {alert_id} not found in DLQ"
         )
 
-    # Reset the stub
-    row.threat_category = "REPLAYING"
-    row.status = IncidentStatus.OPEN
-    row.escalation_reason = (
-        f"Replayed by {user['username']} at {datetime.now(UTC).isoformat()}"
-    )
-    db.commit()
+    if not failed.payload.get("log"):
+        raise HTTPException(status_code=409, detail="Failed message has no replayable log")
 
-    # Republish to Kafka for reprocessing
-    publish_alert(
-        alert={
-            "alert_id": alert_id,
-            "log": f"REPLAY: {row.escalation_reason}",
-            "format": "raw",
-        },
-        key=alert_id,
-    )
+    try:
+        publish_alert({**failed.payload, "alert_id": alert_id}, key=alert_id)
+    except (KafkaException, BufferError, TimeoutError):
+        raise HTTPException(status_code=503, detail="Alert queue unavailable") from None
 
     logger.info("DLQ REPLAY: alert=%s by=%s", alert_id, user["username"])
     return {"status": "replayed", "alert_id": alert_id}

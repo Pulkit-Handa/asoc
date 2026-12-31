@@ -32,6 +32,7 @@ class Environment(str, Enum):
 
 
 class LLMProvider(str, Enum):
+    LOCAL       = "local"
     ANTHROPIC   = "anthropic"
     OPENAI      = "openai"
     OLLAMA      = "ollama"
@@ -62,6 +63,9 @@ class Settings(BaseSettings):
     openai_api_key: Optional[SecretStr] = Field(None)
     openai_model: str = Field("gpt-4o-mini")
 
+    google_api_key: Optional[SecretStr] = Field(None)
+    gemini_model: str = Field("gemini-1.5-flash")
+
     ollama_model: str    = Field("llama3.2")
     ollama_base_url: str = Field("http://localhost:11434")
 
@@ -87,14 +91,14 @@ class Settings(BaseSettings):
     redis_port: int = Field(6379)
     redis_password: Optional[SecretStr] = Field(None)
     redis_db_state: int    = Field(0, description="LangGraph checkpointing")
-    redis_db_topology: int = Field(1, description="Network topology graph")
+    redis_db_topology: int = Field(0, description="Network topology graph")
     redis_db_pubsub: int   = Field(2, description="SSE pub/sub channels")
     redis_db_ratelimit: int = Field(3, description="Rate limiting counters")
 
     # ── ClickHouse ────────────────────────────────────────────────────────────
     clickhouse_host: str     = Field("localhost")
     clickhouse_port: int     = Field(9000)
-    clickhouse_db: str       = Field("asoc")
+    clickhouse_db: str       = Field("asoc", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     clickhouse_user: str     = Field("default")
     clickhouse_password: Optional[SecretStr] = Field(None)
     clickhouse_pool_size: int = Field(5)
@@ -108,9 +112,9 @@ class Settings(BaseSettings):
     # ── Kafka ─────────────────────────────────────────────────────────────────
     kafka_bootstrap: str     = Field("localhost:9092")
     kafka_consumer_group: str = Field("asoc-triage-worker")
-    kafka_batch_size: int    = Field(50)
+    kafka_batch_size: int    = Field(50, ge=1, le=500)
     kafka_dlq_topic: str     = Field("security.dlq", description="Dead letter queue for failed alerts")
-    kafka_max_retries: int   = Field(3, description="Retries before sending to DLQ")
+    kafka_max_retries: int   = Field(3, ge=1, le=8, description="Attempts before sending to DLQ")
 
     # ── API Security ──────────────────────────────────────────────────────────
     jwt_secret: SecretStr = Field("CHANGE_ME_IN_PRODUCTION")
@@ -118,6 +122,7 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int       = Field(480,   description="Access token lifetime")
     jwt_refresh_expire_days: int  = Field(30,    description="Refresh token lifetime")
     api_keys: str = Field("", description="Comma-separated static API keys for SIEM integrations")
+    asoc_admin_password_hash: Optional[SecretStr] = Field(None)
     cors_origins: str = Field("http://localhost:3000")
 
     # ── Rate Limiting ─────────────────────────────────────────────────────────
@@ -127,7 +132,7 @@ class Settings(BaseSettings):
     # ── Agent thresholds (match PRD) ──────────────────────────────────────────
     risk_gate_threshold: float       = Field(0.70, description="Min confidence to continue automation")
     escalate_exposure_threshold: float = Field(0.40, description="Exposure score that forces ESCALATE")
-    crown_jewel_weight: int           = Field(10,   description="Crown-jewel asset multiplier in BFS")
+    crown_jewel_weight: int           = Field(10, ge=1, description="Crown-jewel asset multiplier in BFS")
     lesson_min_similarity: float      = Field(0.30, description="Min cosine sim to use a retrieved lesson")
     lesson_review_required: bool      = Field(True, description="Require human review before lesson goes live")
 
@@ -138,11 +143,13 @@ class Settings(BaseSettings):
     # ── Topology sync ─────────────────────────────────────────────────────────
     topology_sync_interval_sec: int = Field(3600, description="How often to refresh network topology")
     topology_source: str = Field("static", description="static | aws | nmap | qualys")
+    topology_aws_region: Optional[str] = Field(None, description="Override the AWS SDK region for inventory")
 
     # ── Observability ─────────────────────────────────────────────────────────
     otel_endpoint: str    = Field("", description="OpenTelemetry collector endpoint (gRPC)")
     otel_service_name: str = Field("asoc")
     prometheus_pushgateway: str = Field("")
+    worker_metrics_port: int = Field(0, ge=0, le=65535)
     sentry_dsn: Optional[str]   = Field(None, description="Sentry DSN for error tracking")
 
     # ── Validators ────────────────────────────────────────────────────────────
@@ -163,8 +170,8 @@ class Settings(BaseSettings):
                 errors.append("ASOC_DEV_MODE must be false in production")
 
             jwt_secret = self.jwt_secret.get_secret_value()
-            if jwt_secret in ("CHANGE_ME_IN_PRODUCTION", "asoc-dev-secret-change-in-production"):
-                errors.append("JWT_SECRET must be changed in production")
+            if len(jwt_secret.encode()) < 32 or jwt_secret.startswith(("CHANGE_ME", "GENERATE_WITH")):
+                errors.append("JWT_SECRET must contain at least 32 bytes and be changed in production")
 
             if self.llm_provider == LLMProvider.ANTHROPIC and not self.anthropic_api_key:
                 errors.append("ANTHROPIC_API_KEY is required when LLM_PROVIDER=anthropic")

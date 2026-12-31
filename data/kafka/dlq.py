@@ -17,7 +17,6 @@ DLQ topics:
 """
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -85,37 +84,31 @@ def send_to_dlq(
         extra={"event_type": "dlq_send"},
     )
 
-    # Publish to DLQ Kafka topic
-    _publish_to_kafka_dlq(record)
+    from data.kafka.producer import _publish
 
-    # Write to PostgreSQL for operator visibility
     _write_dlq_postgres(record)
 
-
-def _publish_to_kafka_dlq(record: DLQRecord) -> None:
-    """Publish DLQ record to Kafka. Fire-and-forget with best-effort."""
-    try:
-        from data.kafka.producer import _publish
-        _publish(
-            topic=cfg.kafka_dlq_topic,
-            payload=asdict(record),
-            key=record.alert_id,
-        )
-    except Exception as exc:
-        # DLQ write failing must still be logged — don't raise
-        logger.critical(
-            "DLQ KAFKA WRITE FAILED: alert=%s error=%s — alert is LOST",
-            record.alert_id, exc,
-        )
+    # The consumer can acknowledge the source message once Kafka confirms this write.
+    _publish(cfg.kafka_dlq_topic, asdict(record), key=record.alert_id)
 
 
 def _write_dlq_postgres(record: DLQRecord) -> None:
     """Write DLQ record to PostgreSQL for the /admin/dlq API endpoint."""
     try:
+        from sqlalchemy.dialects.postgresql import insert
         from data.postgres.session import get_session
-        from data.postgres.models import Incident, IncidentStatus
+        from data.postgres.models import FailedAlert, Incident, IncidentStatus
 
         with get_session() as session:
+            values = {
+                "payload": record.payload,
+                "error": f"{record.error_type}: {record.error_message}",
+                "failed_at": datetime.fromisoformat(record.failed_at),
+            }
+            session.execute(
+                insert(FailedAlert).values(alert_id=record.alert_id, **values)
+                .on_conflict_do_update(index_elements=[FailedAlert.alert_id], set_=values)
+            )
             # Create a stub incident so the alert appears in the system
             existing = session.execute(
                 __import__("sqlalchemy").select(Incident).where(
@@ -129,10 +122,12 @@ def _write_dlq_postgres(record: DLQRecord) -> None:
                     threat_category="PROCESSING_FAILED",
                     decision="ESCALATE",       # Failed = escalate to human by default
                     status=IncidentStatus.ESCALATED,
+                    created_at=datetime.fromisoformat(record.failed_at),
                     escalation_reason=f"Pipeline failed: {record.error_type}: {record.error_message}",
                 ))
     except Exception as exc:
         logger.error("DLQ POSTGRES WRITE FAILED: %s", exc)
+        raise
 
 
 def build_retry_state(raw: dict, attempt: int) -> dict:

@@ -1,135 +1,100 @@
-"""
-Model Drift Detection — Population Stability Index
-====================================================
-Monitors SecBERT classification distribution weekly.
-PSI > 0.20 triggers fine-tuning refresh and Prometheus alert.
+"""Compare the confidence distribution for recent and reference incidents."""
 
-PSI interpretation:
-  < 0.10  No drift — model is stable
-  0.10-0.20  Moderate drift — monitor closely
-  > 0.20  Significant drift — trigger fine-tune cycle
-"""
 import logging
 import os
-from datetime import datetime, timedelta, timezone
-from typing import List
+from datetime import UTC, datetime, timedelta
 
+import httpx
 import numpy as np
-from prometheus_client import Gauge, push_to_gateway
+from prometheus_client import CollectorRegistry, Gauge, push_to_gateway
+from sqlalchemy import select
+
+from config.settings import cfg
+from data.postgres.models import Incident
+from data.postgres.session import get_session
 
 logger = logging.getLogger(__name__)
-
-PSI_GAUGE = Gauge("asoc_model_drift_psi", "Population Stability Index for SecBERT", ["model"])
-
-PSI_WARNING   = 0.10
-PSI_CRITICAL  = 0.20
-BUCKETS       = 10
-
-
-def compute_psi(
-    expected_dist: List[float],
-    actual_dist:   List[float],
-    buckets:       int = BUCKETS,
-) -> float:
-    """
-    Compute Population Stability Index between expected and actual distributions.
-
-    PSI = Σ (Actual% - Expected%) × ln(Actual% / Expected%)
-    
-    Higher PSI = more distributional shift in incoming threat landscape.
-    """
-    eps = 1e-10  # Prevent log(0)
-
-    expected_arr = np.array(expected_dist, dtype=float)
-    actual_arr   = np.array(actual_dist,   dtype=float)
-
-    expected_pct = (np.histogram(expected_arr, bins=buckets)[0] + eps) / len(expected_arr)
-    actual_pct   = (np.histogram(actual_arr,   bins=buckets)[0] + eps) / len(actual_arr)
-
-    # Normalize
-    expected_pct /= expected_pct.sum()
-    actual_pct   /= actual_pct.sum()
-
-    psi = float(np.sum((actual_pct - expected_pct) * np.log(actual_pct / expected_pct)))
-    return round(psi, 6)
+REGISTRY = CollectorRegistry()
+PSI_GAUGE = Gauge(
+    "asoc_model_drift_psi", "Population Stability Index for SecBERT", ["model"], registry=REGISTRY,
+)
+PSI_WARNING = 0.10
+PSI_CRITICAL = 0.20
+BUCKETS = 10
 
 
-def fetch_classification_distribution(days: int, reference: bool = False):
-    """
-    Fetch SecBERT output probability distributions from ClickHouse.
-    reference=True: fetch the baseline (first 30 days of production).
-    reference=False: fetch the most recent `days` window.
-    """
-    from agents.forensics.clickhouse_client import get_client
+def compute_psi(expected_dist: list[float], actual_dist: list[float], buckets: int = BUCKETS) -> float:
+    """Compare fractions in shared confidence bins with pseudocount smoothing."""
+    if buckets < 1:
+        raise ValueError("At least one confidence bucket is required")
+    fractions = []
+    for values in (expected_dist, actual_dist):
+        observations = np.asarray(values, dtype=float)
+        if observations.ndim != 1 or not observations.size:
+            raise ValueError("A nonempty series of confidence scores is required")
+        if not np.isfinite(observations).all() or np.any((observations < 0) | (observations > 1)):
+            raise ValueError("Confidence scores must be finite values between zero and one")
+        counts = np.histogram(observations, bins=buckets, range=(0.0, 1.0))[0] + 0.5
+        fractions.append(counts / counts.sum())
 
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    if reference:
-        cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)  # GA launch baseline
+    expected, actual = fractions
+    return round(float(np.sum((actual - expected) * np.log(actual / expected))), 6)
 
-    client = get_client()
-    rows = client.execute(
-        "SELECT confidence_score FROM asoc_decisions "
-        "WHERE created_at >= %(cutoff)s",
-        {"cutoff": cutoff.strftime("%Y-%m-%d")},
+
+def fetch_classification_distribution(days: int, reference: bool = False) -> list[float]:
+    """Read completed incident scores from a recent or earlier time window."""
+    end = datetime.now(UTC) - timedelta(days=7 if reference else 0)
+    start = end - timedelta(days=days)
+    statement = select(Incident.confidence_score).where(
+        Incident.created_at >= start,
+        Incident.created_at < end,
+        Incident.processing_time_ms.is_not(None),
+        Incident.threat_category != "PROCESSING_FAILED",
     )
-    return [row[0] for row in rows]
+    with get_session() as session:
+        return list(session.scalars(statement))
 
 
-def run_weekly_drift_check():
-    """
-    Weekly CronJob entry point.
-    Compare last 7 days against baseline; alert if PSI > 0.20.
-    """
-    logger.info("Starting weekly PSI drift check...")
-
+def run_weekly_drift_check() -> float | None:
     baseline = fetch_classification_distribution(days=30, reference=True)
-    current  = fetch_classification_distribution(days=7)
-
+    current = fetch_classification_distribution(days=7)
     if len(baseline) < 100 or len(current) < 50:
-        logger.warning(
-            "Insufficient data for PSI: baseline=%d current=%d — skipping",
-            len(baseline), len(current),
-        )
-        return
+        logger.warning("Insufficient data for PSI: baseline=%d current=%d", len(baseline), len(current))
+        return None
 
     psi = compute_psi(baseline, current)
     PSI_GAUGE.labels(model="secbert").set(psi)
-
     if psi >= PSI_CRITICAL:
-        logger.critical(
-            "CRITICAL DRIFT: PSI=%.4f (>%.2f) — triggering fine-tune cycle",
-            psi, PSI_CRITICAL,
-        )
+        logger.critical("Critical drift: PSI=%.4f", psi)
         _trigger_finetune_pipeline()
     elif psi >= PSI_WARNING:
-        logger.warning("MODERATE DRIFT: PSI=%.4f (%.2f-%.2f) — monitoring", psi, PSI_WARNING, PSI_CRITICAL)
+        logger.warning("Moderate drift: PSI=%.4f", psi)
     else:
-        logger.info("NO DRIFT: PSI=%.4f (<%.2f) — model is stable", psi, PSI_WARNING)
+        logger.info("Stable confidence distribution: PSI=%.4f", psi)
 
-    # Push to Prometheus Pushgateway
-    pushgateway = os.getenv("PROMETHEUS_PUSHGATEWAY", "localhost:9091")
-    try:
-        push_to_gateway(pushgateway, job="asoc-drift-monitor", registry=PSI_GAUGE._metrics)
-    except Exception as exc:
-        logger.warning("Failed to push PSI metric: %s", exc)
-
+    if cfg.prometheus_pushgateway:
+        try:
+            push_to_gateway(cfg.prometheus_pushgateway, job="asoc-drift-monitor", registry=REGISTRY)
+        except Exception:
+            logger.exception("Failed to push PSI metric")
     return psi
 
 
-def _trigger_finetune_pipeline():
-    """Trigger the MLflow/Kubeflow fine-tuning pipeline via API call."""
-    import requests
-    pipeline_url = os.getenv("FINETUNE_PIPELINE_URL", "http://kubeflow:8888/pipeline/run")
+def _trigger_finetune_pipeline() -> None:
+    pipeline_url = os.getenv("FINETUNE_PIPELINE_URL")
+    if not pipeline_url:
+        logger.info("Fine-tuning endpoint is not configured")
+        return
     try:
-        resp = requests.post(pipeline_url, json={
+        response = httpx.post(pipeline_url, json={
             "pipeline": "secbert-finetune",
-            "trigger":  "drift_detection",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "trigger": "drift_detection",
+            "timestamp": datetime.now(UTC).isoformat(),
         }, timeout=10)
-        resp.raise_for_status()
-        logger.info("Fine-tune pipeline triggered: %s", resp.json())
-    except Exception as exc:
-        logger.error("Failed to trigger fine-tune pipeline: %s", exc)
+        response.raise_for_status()
+        logger.info("Fine-tuning endpoint accepted the drift notification")
+    except httpx.HTTPError:
+        logger.exception("Failed to trigger fine-tuning")
 
 
 if __name__ == "__main__":

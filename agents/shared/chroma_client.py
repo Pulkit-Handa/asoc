@@ -17,13 +17,15 @@ The old and new vectors live in incompatible spaces. If you must change,
 delete ChromaDB collections and re-seed: python scripts/seed_topology.py
 """
 import logging
-import os
 from functools import lru_cache
 
 import chromadb
 from chromadb.config import Settings
+from chromadb.telemetry.product import ProductTelemetryClient, ProductTelemetryEvent
+from overrides import override
 
-from agents.shared.embedding import get_embedding_function
+from agents.shared.embedding import LOCAL_MODEL, get_embedding_function, get_model_name
+from config.settings import cfg
 
 logger = logging.getLogger(__name__)
 
@@ -32,29 +34,46 @@ COLLECTION_TACTICS = "tactic_patterns"
 COLLECTION_ANALYST = "analyst_context"
 
 
+class DisabledTelemetry(ProductTelemetryClient):
+    @override
+    def capture(self, event: ProductTelemetryEvent) -> None:
+        """Discard analytics events for the ASOC client."""
+
+
+def _chroma_settings() -> Settings:
+    return Settings(
+        anonymized_telemetry=False,
+        chroma_product_telemetry_impl="agents.shared.chroma_client.DisabledTelemetry",
+    )
+
+def _collection_name(name: str) -> str:
+    # Offline vectors have their own space, independent of existing model-backed data.
+    return f"{name}_local_v1" if get_model_name() == LOCAL_MODEL else name
+
+
 @lru_cache(maxsize=1)
 def get_chroma_client() -> chromadb.Client:
-    use_persistent = os.getenv("CHROMADB_PERSISTENT", "false").lower() == "true"
+    use_persistent = cfg.chromadb_persistent
 
     if use_persistent:
-        persist_path = os.getenv("CHROMADB_PERSIST_PATH", "./chroma_data")
+        persist_path = cfg.chromadb_persist_path
         logger.info("ChromaDB: persistent mode at %s", persist_path)
-        return chromadb.PersistentClient(path=persist_path)
+        return chromadb.PersistentClient(path=persist_path, settings=_chroma_settings())
 
-    chroma_host = os.getenv("CHROMADB_HOST", "localhost")
-    chroma_port = int(os.getenv("CHROMADB_PORT", "8000"))
+    chroma_host = cfg.chromadb_host
+    chroma_port = cfg.chromadb_port
     logger.info("ChromaDB: HTTP client at %s:%s", chroma_host, chroma_port)
     return chromadb.HttpClient(
         host=chroma_host,
         port=chroma_port,
-        settings=Settings(anonymized_telemetry=False),
+        settings=_chroma_settings(),
     )
 
 
 def get_lessons_collection():
     """Queried by Triage Agent, written by Critic Agent."""
     return get_chroma_client().get_or_create_collection(
-        name=COLLECTION_LESSONS,
+        name=_collection_name(COLLECTION_LESSONS),
         embedding_function=get_embedding_function(),
         metadata={"hnsw:space": "cosine"},
     )
@@ -63,7 +82,7 @@ def get_lessons_collection():
 def get_tactics_collection():
     """MITRE ATT&CK patterns, seeded at startup, queried by Forensics Agent."""
     return get_chroma_client().get_or_create_collection(
-        name=COLLECTION_TACTICS,
+        name=_collection_name(COLLECTION_TACTICS),
         embedding_function=get_embedding_function(),
         metadata={"hnsw:space": "cosine"},
     )
@@ -72,7 +91,7 @@ def get_tactics_collection():
 def get_analyst_collection():
     """Manual analyst annotations, queried at Decision node."""
     return get_chroma_client().get_or_create_collection(
-        name=COLLECTION_ANALYST,
+        name=_collection_name(COLLECTION_ANALYST),
         embedding_function=get_embedding_function(),
         metadata={"hnsw:space": "cosine"},
     )

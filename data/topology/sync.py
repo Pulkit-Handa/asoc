@@ -28,7 +28,7 @@ from typing import Optional
 
 import networkx as nx
 
-from agents.blast_radius.topology import save_topology, CROWN_JEWEL_KEY, _get_redis
+from agents.blast_radius.topology import save_topology, _get_redis
 from config.settings import cfg
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,6 @@ def sync_topology() -> tuple[int, int]:
         return 0, 0
 
     save_topology(graph)
-    _update_crown_jewels(graph)
 
     nodes = graph.number_of_nodes()
     edges = graph.number_of_edges()
@@ -73,15 +72,6 @@ def sync_topology() -> tuple[int, int]:
     return nodes, edges
 
 
-def _update_crown_jewels(graph: nx.Graph) -> None:
-    r = _get_redis()
-    crown_jewels = [n for n, d in graph.nodes(data=True) if d.get("crown_jewel")]
-    if crown_jewels:
-        r.delete(CROWN_JEWEL_KEY)
-        r.sadd(CROWN_JEWEL_KEY, *crown_jewels)
-        logger.info("Crown jewels updated: %d assets", len(crown_jewels))
-
-
 def _record_sync_time() -> None:
     r = _get_redis()
     r.set("asoc:topology:last_sync", datetime.now(timezone.utc).isoformat())
@@ -91,7 +81,7 @@ def get_last_sync_time() -> Optional[str]:
     try:
         r = _get_redis()
         val = r.get("asoc:topology:last_sync")
-        return val.decode() if val else None
+        return val
     except Exception:
         return None
 
@@ -128,9 +118,10 @@ def _fetch_aws() -> nx.Graph:
     logger.info("Fetching topology from AWS EC2 + Security Groups...")
     G = nx.Graph()
 
-    ec2 = boto3.client("ec2", region_name=cfg.topology_source)
+    ec2 = boto3.client("ec2", region_name=cfg.topology_aws_region)
 
-    # Fetch all running EC2 instances
+    sg_to_instances: dict[str, list[str]] = {}
+    # Fetch all running EC2 instances and index their group memberships.
     paginator = ec2.get_paginator("describe_instances")
     for page in paginator.paginate(Filters=[{"Name": "instance-state-name", "Values": ["running"]}]):
         for reservation in page["Reservations"]:
@@ -141,18 +132,15 @@ def _fetch_aws() -> nx.Graph:
                 role        = tags.get("Role", "ec2_instance")
                 crown_jewel = tags.get("Crown_Jewel", "false").lower() == "true"
 
-                G.add_node(instance_id, segment=segment, role=role, crown_jewel=crown_jewel)
+                G.add_node(
+                    instance_id, segment=segment, role=role, crown_jewel=crown_jewel,
+                    ip=instance.get("PrivateIpAddress"),
+                )
+                for group in instance.get("SecurityGroups", []):
+                    sg_to_instances.setdefault(group["GroupId"], []).append(instance_id)
 
     # Fetch security group rules to build edges
     sgs = ec2.describe_security_groups()["SecurityGroups"]
-    sg_to_instances: dict[str, list[str]] = {}
-
-    for instance_id in G.nodes():
-        r = ec2.describe_instances(InstanceIds=[instance_id])
-        sg_ids = [sg["GroupId"] for sg in r["Reservations"][0]["Instances"][0].get("SecurityGroups", [])]
-        for sg_id in sg_ids:
-            sg_to_instances.setdefault(sg_id, []).append(instance_id)
-
     for sg in sgs:
         for rule in sg.get("IpPermissions", []):
             source_instances = sg_to_instances.get(sg["GroupId"], [])

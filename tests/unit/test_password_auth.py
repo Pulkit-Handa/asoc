@@ -1,12 +1,15 @@
-from passlib.hash import bcrypt
+import bcrypt
+from pydantic import SecretStr
 
-from api.routers.auth import _USERS, _authenticate
+from api.routers.auth import _authenticate
+from config.settings import cfg
 
 
-def test_authenticate_verifies_bcrypt_password(monkeypatch):
-    username = "ci-test-user"
+def test_authenticate_verifies_configured_bcrypt_password(monkeypatch):
     password = "test-password"
-    monkeypatch.setitem(_USERS, username, {"password_hash": bcrypt.hash(password)})
+    password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt())
+    monkeypatch.setattr(cfg, "asoc_dev_mode", False)
+    monkeypatch.setattr(cfg, "asoc_admin_password_hash", SecretStr(password_hash.decode()))
 
-    assert _authenticate(username, password)["username"] == username
-    assert _authenticate(username, "incorrect-password") is None
+    assert _authenticate("admin", password)["username"] == "admin"
+    assert _authenticate("admin", "incorrect-password") is None

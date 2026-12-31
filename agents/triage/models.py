@@ -23,7 +23,7 @@ import re
 from functools import lru_cache
 from typing import Optional
 
-from config.settings import cfg
+from config.settings import Environment, cfg
 
 logger = logging.getLogger(__name__)
 
@@ -68,18 +68,43 @@ class SecBERTClassifier:
 
     def _load_model(self) -> None:
         model_path = cfg.secbert_model_path or "jackaduma/SecBERT"
+        if model_path == "jackaduma/SecBERT":
+            if cfg.asoc_env == Environment.PRODUCTION:
+                raise RuntimeError("SECBERT_MODEL_PATH must point to a fine-tuned classifier in production")
+            logger.warning(
+                "SecBERT base model 'jackaduma/SecBERT' lacks classification weights. "
+                "Falling back to heuristic classifier for development. "
+                "Train a model or provide a fine-tuned checkpoint for production."
+            )
+            self._use_heuristic = True
+            return
+
         try:
             from transformers import pipeline as hf_pipeline
+            from transformers import AutoModelForSequenceClassification, AutoTokenizer
+            
+            # Explicitly load the model first to avoid meta tensor issues
+            tokenizer = AutoTokenizer.from_pretrained(model_path)
+            model = AutoModelForSequenceClassification.from_pretrained(model_path)
+            
+            device_idx = self._get_device()
+            if device_idx == -1:
+                model = model.to("cpu")
+            
+            model.eval()
+
             self._pipeline = hf_pipeline(
                 "text-classification",
-                model=model_path,
-                tokenizer=model_path,
+                model=model,
+                tokenizer=tokenizer,
                 top_k=None,                        # Return all class scores
-                device=self._get_device(),
+                device=device_idx,
                 batch_size=cfg.secbert_batch_size,  # GPU batching
             )
-            logger.info("SecBERT loaded: model=%s device=%s", model_path, self._get_device())
+            logger.info("SecBERT loaded: model=%s device=%s", model_path, device_idx)
         except Exception as exc:
+            if cfg.asoc_env == Environment.PRODUCTION:
+                raise RuntimeError("Configured SecBERT checkpoint could not be loaded") from exc
             logger.warning(
                 "SecBERT load failed (%s) — using heuristic fallback. "
                 "This is fine for dev but unacceptable for production.",
@@ -106,11 +131,17 @@ class SecBERTClassifier:
         results = self.classify_batch([text])
         return results[0]
 
+    @property
+    def uses_heuristics(self) -> bool:
+        return self._use_heuristic
+
     def classify_batch(self, texts: list[str]) -> list[ClassificationResult]:
         """
         Classify a batch of alerts in a single GPU forward pass.
         Much more efficient than calling classify() in a loop.
         """
+        if not texts:
+            return []
         if self._use_heuristic:
             return [self._heuristic_classify(t) for t in texts]
 
@@ -187,11 +218,9 @@ class SecBERTClassifier:
              "Initial Access", 0.80),
             (["uac bypass", "token impersonation", "runas", "sudo", "privilege escalat"],
              "Privilege Escalation", 0.82),
-            (["failed login", "failedlogon", "wrong password", "account lockout", "authentication fail"],
-             "Benign", 0.65),
         ]
 
-        best_cat, best_score = "Discovery", 0.40
+        best_cat, best_score = "Benign", 0.40
         for keywords, category, base_score in rules:
             hits = sum(1 for kw in keywords if kw in text_lower)
             if hits > 0:
@@ -208,7 +237,15 @@ class SecBERTClassifier:
         )
 
 
-@lru_cache(maxsize=1)
+import threading
+_classifier_lock = threading.Lock()
+_classifier_instance = None
+
 def get_classifier() -> SecBERTClassifier:
     """Thread-safe singleton. Load once, reuse forever."""
-    return SecBERTClassifier()
+    global _classifier_instance
+    if _classifier_instance is None:
+        with _classifier_lock:
+            if _classifier_instance is None:
+                _classifier_instance = SecBERTClassifier()
+    return _classifier_instance

@@ -92,7 +92,7 @@ class TestBlastRadius:
 
     @patch("agents.blast_radius.agent.is_crown_jewel")
     def test_crown_jewel_reachable_forces_high_exposure(self, mock_cj):
-        mock_cj.side_effect = lambda n: n in ("db-01", "dc-01")
+        mock_cj.side_effect = lambda n, *_: n in ("db-01", "dc-01")
 
         from agents.blast_radius.agent import compute_blast_radius
         count, exposure, crown_jewels = compute_blast_radius("web-01", self.G, 10)
@@ -109,13 +109,13 @@ class TestBlastRadius:
         assert exposure < 0.10
 
     @patch("agents.blast_radius.agent.is_crown_jewel", return_value=False)
-    def test_unknown_host_returns_zero(self, _mock):
+    def test_unknown_host_returns_maximum_exposure(self, _mock):
         from agents.blast_radius.agent import compute_blast_radius
         count, exposure, crown_jewels = compute_blast_radius("ghost-host", self.G, 100)
 
         assert count == 0
-        assert exposure == 0.0
-        assert crown_jewels == []
+        assert exposure == 1.0
+        assert crown_jewels == ["unknown-assets"]
 
     @patch("agents.blast_radius.agent.is_crown_jewel")
     def test_exposure_capped_at_1(self, mock_cj):

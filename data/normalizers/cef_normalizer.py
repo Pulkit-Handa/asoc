@@ -14,6 +14,8 @@ CEF format:
 import re
 from typing import Any, Dict
 
+_HEADER_FIELD = re.compile(r"(?:\\.|[^|\\])*")
+
 
 # CEF extension field name → our normalized field name
 _CEF_FIELD_MAP = {
@@ -49,9 +51,15 @@ def normalize_cef(log_line: str) -> Dict[str, Any]:
 
     try:
         # Split header and extension
-        parts = re.split(r"(?<!\\)\|", log_line)
-        if len(parts) < 8:
-            return {}
+        header_fields = []
+        cursor = 0
+        for _ in range(7):
+            match = _HEADER_FIELD.match(log_line, cursor)
+            if match is None or log_line[match.end():match.end() + 1] != "|":
+                return {}
+            header_fields.append(_unescape(match[0]))
+            cursor = match.end() + 1
+        parts = header_fields
 
         header = {
             "cef_version":     parts[0].replace("CEF:", ""),
@@ -64,7 +72,7 @@ def normalize_cef(log_line: str) -> Dict[str, Any]:
         }
 
         # Parse extension key=value pairs
-        extension_str = parts[7]
+        extension_str = log_line[cursor:]
         extension = _parse_extension(extension_str)
 
         # Build normalized output
@@ -76,7 +84,7 @@ def normalize_cef(log_line: str) -> Dict[str, Any]:
         # Normalize severity to [0, 1] float
         raw_severity = header.get("severity", "5")
         try:
-            result["severity_score"] = min(1.0, int(raw_severity) / 10.0)
+            result["severity_score"] = min(1.0, max(0.0, int(raw_severity) / 10.0))
         except ValueError:
             result["severity_score"] = 0.5
 
@@ -90,11 +98,16 @@ def _parse_extension(ext: str) -> Dict[str, str]:
     """Parse CEF extension string: 'key=value key2=value2 ...'"""
     result = {}
     # Regex: match key=value where value ends at next ' key=' or end of string
-    pattern = re.compile(r"(\w+)=((?:[^=\\]|\\.)*?)(?=\s\w+=|$)")
+    pattern = re.compile(r"(?:^|\s)(\w+)=((?:\\.|[^\\])*?)(?=\s+\w+=|$)")
     for match in pattern.finditer(ext):
         key   = match.group(1).strip()
         value = match.group(2).strip()
         # Unescape CEF escaped characters
-        value = value.replace("\\=", "=").replace("\\|", "|").replace("\\\\", "\\")
+        value = _unescape(value)
         result[key] = value
     return result
+
+
+def _unescape(value: str) -> str:
+    escaped = {"n": "\n", "r": "\r", "=": "=", "|": "|", "\\": "\\"}
+    return re.sub(r"\\([nr=|\\])", lambda match: escaped[match[1]], value)

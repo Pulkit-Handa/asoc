@@ -4,19 +4,17 @@ PostgreSQL Session Manager
 Single source of truth for database connections.
 All agents and API routers import from here.
 """
-import os
 from contextlib import contextmanager
+from collections.abc import Iterator
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 
 from data.postgres.models import Base
+from config.settings import cfg
 
 # Read DATABASE_URL from environment, fall back to local dev default
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql+psycopg2://asoc:asoc_dev_password@localhost:5432/asoc",
-)
+DATABASE_URL = cfg.database_url.get_secret_value()
 
 engine = create_engine(
     DATABASE_URL,
@@ -26,7 +24,7 @@ engine = create_engine(
     echo=False,
 )
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+SessionLocal = sessionmaker(autoflush=False, expire_on_commit=False, bind=engine)
 
 
 def init_db():
@@ -35,7 +33,7 @@ def init_db():
 
 
 @contextmanager
-def get_session() -> Session:
+def get_session() -> Iterator[Session]:
     """
     Context manager for database sessions.
     Always commits on success, rolls back on any exception.

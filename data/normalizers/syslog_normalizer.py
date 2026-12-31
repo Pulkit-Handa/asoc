@@ -5,7 +5,7 @@ Parses RFC 3164 and RFC 5424 syslog messages from Linux hosts,
 network devices (Cisco, Palo Alto), and Unix daemons.
 """
 import re
-from datetime import datetime, timezone
+from ipaddress import IPv4Address
 from typing import Any, Dict
 
 # RFC 5424 structured syslog
@@ -17,8 +17,8 @@ _RFC5424 = re.compile(
     r"(?P<appname>\S+)\s+"
     r"(?P<procid>\S+)\s+"
     r"(?P<msgid>\S+)\s+"
-    r"(?P<structured_data>\S+)\s+"
-    r"(?P<message>.+)",
+    r'(?P<structured_data>-|(?:\[(?:\\.|[^\\\]])*\])+)'
+    r"(?:\s+(?P<message>.*))?$",
 )
 
 # RFC 3164 legacy syslog
@@ -44,7 +44,7 @@ def normalize_syslog(log_line: str) -> Dict[str, Any]:
     if m:
         d = m.groupdict()
         result["host_id"] = d.get("hostname", "")
-        result["message"] = d.get("message", log_line)
+        result["message"] = d.get("message") or ""
         result["application"] = d.get("appname") or d.get("process", "")
 
         # Syslog priority → severity
@@ -57,7 +57,12 @@ def normalize_syslog(log_line: str) -> Dict[str, Any]:
     msg = result.get("message", log_line)
 
     # Extract IPs from message body
-    ips = _IP_PATTERN.findall(msg)
+    ips = []
+    for candidate in _IP_PATTERN.findall(msg):
+        try:
+            ips.append(str(IPv4Address(candidate)))
+        except ValueError:
+            continue
     if ips:
         result["src_ip"] = ips[0]
         if len(ips) > 1:

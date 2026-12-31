@@ -1,79 +1,58 @@
-"""
-JWT Authentication Middleware
-==============================
-Validates Bearer tokens on every request except health check and docs.
-Supports both JWT tokens (for dashboard users) and static API keys
-(for SIEM/webhook integrations).
+"""Authenticate API requests with an access token or an ingestion key."""
 
-Set these environment variables:
-  JWT_SECRET   — secret key for signing tokens (change in production!)
-  API_KEYS     — comma-separated list of valid static API keys
-"""
-import os
-from typing import Callable
+from secrets import compare_digest
 
-from fastapi import Request, Response
+from fastapi import Request
 from fastapi.responses import JSONResponse
 from jose import JWTError, jwt
 from starlette.middleware.base import BaseHTTPMiddleware
 
-JWT_SECRET    = os.getenv("JWT_SECRET", "asoc-dev-secret-change-in-production")
-JWT_ALGORITHM = "HS256"
-API_KEYS      = set(filter(None, os.getenv("API_KEYS", "").split(",")))
+from config.settings import cfg
+from data.postgres.models import UserRole
 
-# Paths that don't require authentication
-PUBLIC_PATHS = {"/", "/health", "/metrics", "/docs", "/redoc", "/openapi.json"}
+PUBLIC_PATHS = {
+    "/", "/health", "/health/ready", "/metrics", "/docs", "/docs/oauth2-redirect",
+    "/redoc", "/openapi.json", "/auth/login", "/auth/refresh", "/auth/logout",
+}
 
 
 class JWTAuthMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        # Skip auth for public paths
-        if request.url.path in PUBLIC_PATHS or request.url.path.startswith("/docs"):
-            return await call_next(request)
-
-        # Skip auth in development mode
-        if os.getenv("ASOC_DEV_MODE", "false").lower() == "true":
+    async def dispatch(self, request: Request, call_next):
+        if request.url.path in PUBLIC_PATHS:
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization", "")
+        scheme, _, credential = auth_header.partition(" ")
+        principal = None
 
-        if not auth_header:
+        if not auth_header and cfg.asoc_dev_mode:
+            principal = {"username": "dev_user", "role": UserRole.ADMIN}
+        elif scheme.lower() == "apikey":
+            if any(compare_digest(credential.encode(), key.encode()) for key in cfg.api_keys_set):
+                principal = {"username": "ingestion_key", "role": UserRole.ANALYST}
+                if not (request.method == "POST" and request.url.path == "/alerts"):
+                    return JSONResponse({"detail": "API key permits alert ingestion only"}, 403)
+            else:
+                return JSONResponse({"detail": "Invalid API key"}, 403)
+        elif scheme.lower() == "bearer":
+            try:
+                claims = jwt.decode(
+                    credential,
+                    cfg.jwt_secret.get_secret_value(),
+                    algorithms=[cfg.jwt_algorithm],
+                    options={"require_exp": True, "require_sub": True},
+                )
+                if claims.get("type") == "access":
+                    principal = {"username": claims["sub"], "role": UserRole(claims["role"])}
+            except (JWTError, KeyError, ValueError):
+                pass
+
+        if principal is None:
             return JSONResponse(
-                status_code=401,
-                content={"detail": "Authorization header required"},
+                {"detail": "Valid access credentials required"}, 401,
+                headers={"WWW-Authenticate": "Bearer"},
             )
 
-        # Support: "Bearer <jwt>" or "ApiKey <key>"
-        scheme, _, credential = auth_header.partition(" ")
-
-        if scheme.lower() == "apikey":
-            if credential not in API_KEYS:
-                return JSONResponse(status_code=403, content={"detail": "Invalid API key"})
-            return await call_next(request)
-
-        if scheme.lower() == "bearer":
-            try:
-                payload = jwt.decode(credential, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-                request.state.user = payload.get("sub", "unknown")
-            except JWTError as exc:
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": f"Invalid token: {exc}"},
-                )
-            return await call_next(request)
-
-        return JSONResponse(
-            status_code=401,
-            content={"detail": "Use 'Bearer <token>' or 'ApiKey <key>'"},
-        )
-
-
-def create_access_token(subject: str, expires_minutes: int = 480) -> str:
-    """Create a signed JWT token. Used by /auth/login endpoint."""
-    from datetime import datetime, timedelta, timezone
-    payload = {
-        "sub": subject,
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=expires_minutes),
-        "iat": datetime.now(timezone.utc),
-    }
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+        request.state.principal = principal
+        request.state.user = principal["username"]
+        return await call_next(request)

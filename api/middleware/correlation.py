@@ -13,6 +13,7 @@ This is mandatory for production SOC systems:
 If the client sends X-Correlation-ID (e.g. your SIEM integration), we
 honour their ID. Otherwise we generate a UUID4.
 """
+from re import fullmatch
 from uuid import uuid4
 
 from fastapi import Request, Response
@@ -26,7 +27,8 @@ HEADER_NAME = "X-Correlation-ID"
 class CorrelationMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         # Honour client-provided ID (SIEM/SOAR integrations send these)
-        cid = request.headers.get(HEADER_NAME) or f"req_{uuid4().hex[:16]}"
+        supplied = request.headers.get(HEADER_NAME, "")
+        cid = supplied if fullmatch(r"[A-Za-z0-9_.:-]{1,64}", supplied) else f"req_{uuid4().hex}"
         set_correlation_id(cid)
 
         # Inject user_id from JWT state if available

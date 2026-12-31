@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS asoc.events (
 ) ENGINE = MergeTree()
 PARTITION BY toYYYYMMDD(timestamp)
 ORDER BY (host_id, timestamp)
-TTL timestamp + INTERVAL 90 DAY
+TTL toDateTime(timestamp) + INTERVAL 90 DAY
 SETTINGS index_granularity = 8192;
 
 -- Materialized view: index by src_ip for fast lateral movement queries
