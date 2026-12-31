@@ -1,0 +1,15 @@
+.git
+.venv
+.env
+.env.*
+*.env
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+chroma_data
+postgres_data
+redis_data
+dashboard/node_modules
+dashboard/dist
