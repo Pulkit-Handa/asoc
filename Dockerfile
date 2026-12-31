@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install --no-cache-dir poetry==2.3.2
 
 # Copy dependency files first (Docker layer cache)
-COPY pyproject.toml poetry.lock* ./
+COPY pyproject.toml poetry.lock ./
 
 # Install Python dependencies (no dev deps in production)
 RUN poetry config virtualenvs.create false \

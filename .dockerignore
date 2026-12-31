@@ -6,6 +6,11 @@
 **/.pytest_cache
 dashboard/node_modules
 dashboard/build
+dashboard/dist
+*.env
+.ruff_cache
+postgres_data
+redis_data
 chroma_data
 htmlcov
 .coverage
