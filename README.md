@@ -44,4 +44,7 @@ To measure coverage across the API and worker code in the Python test process, u
 poetry run pytest tests/unit tests/integration -o addopts="" --cov=. --cov-report=term --cov-fail-under=70 -q
 ```
 
+Check that the running API and its data dependencies are ready with `make ready`.
+Build the dashboard from its locked npm dependencies with `make dashboard-build`.
+
 See [the benchmark report](BENCHMARKS.md) for reproducing the local benchmark and load tests, and [the architecture guide](ARCHITECTURE_AND_ANALYSIS.md) for configuration and operational limits.
