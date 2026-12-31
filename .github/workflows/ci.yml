@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ASOC_ENV: development
+      ASOC_DEV_MODE: 'true'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install locked Python dependencies
+        run: |
+          python -m pip install poetry==2.3.2
+          poetry check --lock
+          poetry install --with dev --no-interaction
+      - name: Check Python syntax and undefined names
+        run: poetry run ruff check --select E9,F63,F7,F82 .
+      - name: Run unit tests and report coverage
+        run: make unit
+      - name: Smoke-test API liveness
+        run: poetry run pytest -o addopts= tests/integration/test_pipeline.py::test_health_liveness tests/integration/test_pipeline.py::test_health_returns_correlation_id
+
+  dashboard:
+    name: Dashboard build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci --no-audit
+      - run: npm audit
+      - run: npm run build
+
+  compose:
+    name: Compose configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker compose config --quiet

@@ -64,10 +64,10 @@ simulate-all: ## Run all attack scenarios
 	$(PYTHON) scripts/simulate_attack.py --scenario all
 
 unit: ## Fast unit tests (no infrastructure)
-	$(PYTEST) tests/unit/ -m "not integration" -v
+	$(PYTEST) tests/unit/ --cov-fail-under=0
 
 integration: ## Integration tests (requires Docker stack)
-	ASOC_DEV_MODE=true $(PYTEST) tests/integration/ -v --timeout=60
+	ASOC_DEV_MODE=true $(PYTEST) tests/integration/ --cov-fail-under=0
 
 load: ## k6 load test (install k6 first: https://k6.io)
 	@which k6 > /dev/null || (echo "k6 not found. Install: https://k6.io/docs/get-started/installation/" && exit 1)
@@ -76,10 +76,11 @@ load: ## k6 load test (install k6 first: https://k6.io)
 load-ga: ## k6 load test at GA target (10k RPS — needs cluster)
 	k6 run --env BASE_URL=$(API_URL) --env TARGET_RPS=10000 tests/load/load_test.js
 
-test: unit integration ## Run all tests
+test: ## Run all tests and enforce project coverage
+	ASOC_DEV_MODE=true $(PYTEST) tests/
 
 coverage: ## Generate HTML coverage report
-	$(PYTEST) tests/unit/ --cov=. --cov-report=html
+	$(PYTEST) tests/unit/ --cov-fail-under=0 --cov-report=html
 	@echo "Coverage report: htmlcov/index.html"
 
 lint: ## Ruff linter

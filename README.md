@@ -1,8 +1,7 @@
 # ASOC — Autonomous SOC Platform
 > Self-Evolving Multi-Agent Security Operations Platform v1.0
 
-[![CI](https://github.com/asoc/asoc/actions/workflows/ci.yml/badge.svg)](https://github.com/asoc/asoc/actions)
-[![Coverage](https://img.shields.io/badge/coverage-87%25-green)](htmlcov/index.html)
+[![CI](https://github.com/Pulkit-Handa/asoc/actions/workflows/ci.yml/badge.svg)](https://github.com/Pulkit-Handa/asoc/actions/workflows/ci.yml)
 
 ## Vision
 
@@ -29,12 +28,12 @@ ASOC is a self-evolving, multi-agent AI platform that autonomously triages, inve
 
 ```bash
 # 1. Clone and install
-git clone https://github.com/asoc/asoc
+git clone https://github.com/Pulkit-Handa/asoc
 cd asoc
 poetry install
 
 # 2. Configure environment
-cp .env.example .env
+cp env.example .env
 # Edit .env: add ANTHROPIC_API_KEY, OPENAI_API_KEY
 
 # 3. Start full stack
@@ -89,12 +88,19 @@ asoc/
 
 ## Development Commands
 
+GitHub Actions checks Python syntax and undefined names, runs unit and API liveness
+tests, audits and builds the dashboard, and validates the Compose configuration.
+It reports unit coverage.
+The full suite requires local services and applies the 70% project coverage threshold.
+The dashboard supports Node.js 22.12+ on the 22.x release line, or Node.js 24+.
+
 ```bash
-make test         # Run pytest with coverage
-make lint         # Run ruff linter  
-make type-check   # Run mypy
+make unit         # Run unit tests and report coverage
+make test         # Run unit and integration tests and enforce project coverage
+make lint         # Run Ruff with automatic fixes
+make typecheck    # Run mypy
 make migrate      # Run Alembic migrations
-make logs-api     # Tail API logs
+make logs         # Tail API logs
 make clean        # Tear down all containers
 ```
 

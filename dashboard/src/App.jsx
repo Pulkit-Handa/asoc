@@ -3,8 +3,6 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 
-const API_BASE = process.env.REACT_APP_API_URL || "http://localhost:8080";
-
 // ─── Severity color mapping ──────────────────────────────────────────────────
 const SEVERITY_COLOR = (s) => {
   if (s >= 0.8) return "#ff3b3b";
